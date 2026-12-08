@@ -7,14 +7,14 @@ API em NestJS, TypeScript e PostgreSQL 17 para cadastrar salgados, registrar pro
 Com o Docker Desktop em execução, abra um terminal na raiz do repositório. Se você ainda não tem um `.env`, copie o arquivo de exemplo e escolha uma senha local para `POSTGRES_PASSWORD`.
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 docker compose up --build -d
 docker compose logs -f api
 ```
 
 A API está em `http://localhost:3000`. Ela aplica a migração ao iniciar. O PostgreSQL usa a porta local `5432` e um volume persistente. Em um banco já criado, mantenha no `.env` a senha usada ao inicializar o volume. `docker compose down` encerra os serviços e conserva os dados.
 
-Para executar só o banco no Docker, use `docker compose up -d db`. Abra outro PowerShell na raiz e informe a mesma senha do `.env` nas configurações da API:
+Para executar só o banco no Docker, use `docker compose up -d db`. Se a API já estiver rodando no Compose, libere sua porta com `docker compose stop api`. Abra outro PowerShell na raiz e informe a mesma senha do `.env` nas configurações da API:
 
 ```powershell
 $env:PGHOST = '127.0.0.1'

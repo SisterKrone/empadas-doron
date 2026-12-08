@@ -15,6 +15,14 @@ interface OrderResponse {
   id: number;
 }
 
+interface OrderInput {
+  items: {
+    productId: number;
+    preparation: 'fried' | 'frozen';
+    quantity: number;
+  }[];
+}
+
 const testDatabaseUrl: string | undefined = process.env.TEST_DATABASE_URL;
 const describeDatabase: typeof describe = testDatabaseUrl
   ? describe
@@ -154,6 +162,28 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     return (response.body as ProductResponse).stock;
   }
 
+  it('aplica reajustes simultâneos em produtos diferentes na tabela vigente', async (): Promise<void> => {
+    const empada: number = await addProduct('Empada de promoção', 450, 2);
+    const pastel: number = await addProduct('Pastel de promoção', 500, 2);
+    const updated: request.Response[] = await Promise.all([
+      request(server).patch(`/products/${empada}`).send({ priceInCents: 475 }),
+      request(server).patch(`/products/${pastel}`).send({ priceInCents: 575 }),
+    ]);
+    expect(
+      updated.map((response: request.Response): number => response.status),
+    ).toEqual([200, 200]);
+    const order: request.Response = await request(server)
+      .post('/orders')
+      .send({
+        items: [
+          { productId: empada, preparation: 'frozen', quantity: 1 },
+          { productId: pastel, preparation: 'fried', quantity: 1 },
+        ],
+      })
+      .expect(201);
+    expect(order.body).toMatchObject({ totalInCents: 1050 });
+  });
+
   it('recusa todos os itens quando só um produto tem quantidade insuficiente', async (): Promise<void> => {
     const empada: number = await addProduct('Empada Sertaneja', 450, 8);
     const coxinha: number = await addProduct('Coxinha Sertaneja', 500, 2);
@@ -237,7 +267,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
 
   it('permite somente um registro quando dois pedidos disputam três unidades', async (): Promise<void> => {
     const id: number = await addProduct('Pão de queijo', 250, 3);
-    const body: object = {
+    const body: OrderInput = {
       items: [{ productId: id, preparation: 'frozen', quantity: 2 }],
     };
     const responses: request.Response[] = await Promise.all([
@@ -316,7 +346,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   it('aplica o reajuste só aos novos pedidos e preserva o preço dos demais produtos', async (): Promise<void> => {
     const id: number = await addProduct('Empada doce', 450, 10);
     const another: number = await addProduct('Boliviano', 675);
-    const body: object = {
+    const body: OrderInput = {
       items: [{ productId: id, preparation: 'fried', quantity: 5 }],
     };
     const old: request.Response = await request(server)
@@ -380,7 +410,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   it('desativa produtos com ou sem histórico e permite confirmar retiradas já reservadas', async (): Promise<void> => {
     const id: number = await addProduct('Saltenha', 450, 8);
     const unused: number = await addProduct('Banana real', 450);
-    const body: object = {
+    const body: OrderInput = {
       items: [{ productId: id, preparation: 'fried', quantity: 5 }],
     };
     const order: request.Response = await request(server)

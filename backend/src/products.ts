@@ -11,8 +11,9 @@ import {
   Post,
 } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { Database } from './database';
+import { currentPriceTableIdSql, Database } from './database';
 import { idInput, integerInput, objectInput, textInput } from './request-input';
+import { availableStock } from './stock';
 
 interface ProductRow {
   id: number;
@@ -42,7 +43,7 @@ const currentProducts: string = `
   SELECT p.id, p.name, p.active, p.physical, p.reserved, prices.price_in_cents
   FROM products p
   JOIN product_prices prices ON prices.product_id = p.id
-  WHERE prices.price_table_id = (SELECT max(id) FROM price_tables)
+  WHERE prices.price_table_id = (${currentPriceTableIdSql})
 `;
 
 function presentProduct(row: ProductRow | undefined): Product {
@@ -57,7 +58,7 @@ function presentProduct(row: ProductRow | undefined): Product {
     stock: {
       physical: row.physical,
       reserved: row.reserved,
-      available: row.physical - row.reserved,
+      available: availableStock(row.physical, row.reserved),
     },
   };
 }
@@ -69,7 +70,7 @@ async function publishPrice(
 ): Promise<void> {
   await client.query('LOCK TABLE price_tables IN SHARE ROW EXCLUSIVE MODE');
   const previous: { id: number } = (
-    await client.query<{ id: number }>('SELECT max(id) AS id FROM price_tables')
+    await client.query<{ id: number }>(currentPriceTableIdSql)
   ).rows[0];
   const revision: { id: number } = (
     await client.query<{ id: number }>(
@@ -223,8 +224,9 @@ export class ProductsController {
     client: PoolClient,
     id: number,
   ): Promise<{ physical: number }> {
+    // Product updates keep the ID stable, so price revisions can still reference it.
     const { rows } = await client.query<{ physical: number }>(
-      'SELECT physical FROM products WHERE id = $1 FOR UPDATE',
+      'SELECT physical FROM products WHERE id = $1 FOR NO KEY UPDATE',
       [id],
     );
     if (!rows[0]) {

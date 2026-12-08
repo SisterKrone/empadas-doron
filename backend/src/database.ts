@@ -6,6 +6,9 @@ import {
   type QueryResultRow,
 } from 'pg';
 
+export const currentPriceTableIdSql: string =
+  'SELECT max(id) AS id FROM price_tables';
+
 const initialMigration: string = `
   CREATE TABLE products (
     id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

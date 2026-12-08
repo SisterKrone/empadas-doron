@@ -10,8 +10,9 @@ import {
   Post,
 } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { Database } from './database';
+import { currentPriceTableIdSql, Database } from './database';
 import { idInput, integerInput, objectInput, textInput } from './request-input';
+import { availableStock } from './stock';
 
 type Preparation = 'fried' | 'frozen';
 
@@ -64,6 +65,12 @@ interface ProductStock {
   active: boolean;
   physical: number;
   reserved: number;
+}
+
+interface ProductPriceRow {
+  product_id: number;
+  price_in_cents: number;
+  name: string;
 }
 
 interface Shortage {
@@ -156,15 +163,15 @@ export class OrdersController {
         const productIds: number[] = [...quantities.keys()];
         const { rows: products } = await client.query<ProductStock>(
           `SELECT id, name, active, physical, reserved
-        FROM products WHERE id = ANY($1::integer[]) ORDER BY id FOR UPDATE`,
+        FROM products WHERE id = ANY($1::integer[]) ORDER BY id FOR NO KEY UPDATE`,
           [productIds],
         );
 
+        const foundIds: Set<number> = new Set(
+          products.map((product: ProductStock): number => product.id),
+        );
         const missingIds: number[] = productIds.filter(
-          (id: number): boolean =>
-            !products.some(
-              (product: ProductStock): boolean => product.id === id,
-            ),
+          (id: number): boolean => !foundIds.has(id),
         );
         if (missingIds.length > 0) {
           throw new NotFoundException({
@@ -185,7 +192,10 @@ export class OrdersController {
         const shortages: Shortage[] = [];
         for (const product of products) {
           const requested: number = quantities.get(product.id)!;
-          const available: number = product.physical - product.reserved;
+          const available: number = availableStock(
+            product.physical,
+            product.reserved,
+          );
           if (requested > available) {
             shortages.push({
               productId: product.id,
@@ -204,31 +214,32 @@ export class OrdersController {
         }
 
         const { rows: tables } = await client.query<{ id: number }>(
-          'SELECT max(id) AS id FROM price_tables',
+          currentPriceTableIdSql,
         );
         const priceTableId: number = tables[0].id;
-        const { rows: prices } = await client.query<{
-          product_id: number;
-          price_in_cents: number;
-          name: string;
-        }>(
+        const { rows: prices } = await client.query<ProductPriceRow>(
           `
         SELECT prices.product_id, prices.price_in_cents, products.name FROM product_prices prices
         JOIN products ON products.id = prices.product_id
         WHERE prices.price_table_id = $1 AND prices.product_id = ANY($2::integer[])`,
           [priceTableId, productIds],
         );
-        const priceByProduct: Map<number, (typeof prices)[number]> = new Map(
-          prices.map((price): [number, (typeof prices)[number]] => [
+        const priceByProduct: Map<number, ProductPriceRow> = new Map(
+          prices.map((price: ProductPriceRow): [number, ProductPriceRow] => [
             price.product_id,
             price,
           ]),
         );
         const pricedItems: PricedItem[] = items.map(
           (item: OrderedItem): PricedItem => {
-            const price: (typeof prices)[number] = priceByProduct.get(
+            const price: ProductPriceRow | undefined = priceByProduct.get(
               item.productId,
-            )!;
+            );
+            if (!price) {
+              throw new Error(
+                `Price table ${priceTableId} is missing product ${item.productId}.`,
+              );
+            }
             return {
               ...item,
               productName: price.name,
@@ -314,7 +325,7 @@ export class OrdersController {
 
         await client.query(
           `SELECT id FROM products WHERE id IN
-        (SELECT product_id FROM order_items WHERE order_id = $1) ORDER BY id FOR UPDATE`,
+        (SELECT product_id FROM order_items WHERE order_id = $1) ORDER BY id FOR NO KEY UPDATE`,
           [id],
         );
         const { rows: confirmed } = await client.query<OrderRow>(
