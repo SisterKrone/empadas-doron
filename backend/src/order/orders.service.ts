@@ -1,18 +1,19 @@
 import {
   BadRequestException,
-  Body,
   ConflictException,
-  Controller,
-  Get,
-  HttpCode,
+  Injectable,
   NotFoundException,
-  Param,
-  Post,
 } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { currentPriceTableIdSql, Database } from './database';
-import { idInput, integerInput, objectInput, textInput } from './request-input';
-import { availableStock } from './stock';
+import { DatabaseService } from '../database/database.service';
+import { PriceTables } from '../product/price-tables';
+import { availableStock } from '../product/stock';
+import {
+  idInput,
+  integerInput,
+  objectInput,
+  textInput,
+} from '../request-input';
 
 type Preparation = 'fried' | 'frozen';
 
@@ -28,7 +29,7 @@ interface PricedItem extends OrderedItem {
   subtotalInCents: number;
 }
 
-interface Order {
+export interface Order {
   id: number;
   customerName: string | null;
   createdAt: Date;
@@ -40,6 +41,10 @@ interface Order {
     scheduledAt: Date | null;
     confirmedAt: Date | null;
   };
+}
+
+export interface PickupConfirmation extends Order {
+  message: string;
 }
 
 interface OrderRow {
@@ -65,12 +70,6 @@ interface ProductStock {
   active: boolean;
   physical: number;
   reserved: number;
-}
-
-interface ProductPriceRow {
-  product_id: number;
-  price_in_cents: number;
-  name: string;
 }
 
 interface Shortage {
@@ -137,12 +136,14 @@ function orderTotal(items: PricedItem[]): number {
   return total;
 }
 
-@Controller('orders')
-export class OrdersController {
-  constructor(private readonly database: Database) {}
+@Injectable()
+export class OrdersService {
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly priceTables: PriceTables,
+  ) {}
 
-  @Post()
-  async register(@Body() body: unknown): Promise<Order> {
+  async register(body: unknown): Promise<Order> {
     const input: Record<string, unknown> = objectInput(body, 'O pedido');
     const items: OrderedItem[] = parseItems(input.items);
     const scheduledAt: Date | null = parseSchedule(input.scheduledAt);
@@ -213,28 +214,11 @@ export class OrdersController {
           });
         }
 
-        const { rows: tables } = await client.query<{ id: number }>(
-          currentPriceTableIdSql,
-        );
-        const priceTableId: number = tables[0].id;
-        const { rows: prices } = await client.query<ProductPriceRow>(
-          `
-        SELECT prices.product_id, prices.price_in_cents, products.name FROM product_prices prices
-        JOIN products ON products.id = prices.product_id
-        WHERE prices.price_table_id = $1 AND prices.product_id = ANY($2::integer[])`,
-          [priceTableId, productIds],
-        );
-        const priceByProduct: Map<number, ProductPriceRow> = new Map(
-          prices.map((price: ProductPriceRow): [number, ProductPriceRow] => [
-            price.product_id,
-            price,
-          ]),
-        );
+        const { priceTableId, priceByProduct } =
+          await this.priceTables.readCurrentProductPrices(client, productIds);
         const pricedItems: PricedItem[] = items.map(
           (item: OrderedItem): PricedItem => {
-            const price: ProductPriceRow | undefined = priceByProduct.get(
-              item.productId,
-            );
+            const price = priceByProduct.get(item.productId);
             if (!price) {
               throw new Error(
                 `Price table ${priceTableId} is missing product ${item.productId}.`,
@@ -283,8 +267,7 @@ export class OrdersController {
     );
   }
 
-  @Get(':orderId')
-  async get(@Param('orderId') value: string): Promise<Order> {
+  async get(value: string): Promise<Order> {
     const id: number = idInput(value, 'orderId');
     return this.database.transaction(
       async (client: PoolClient): Promise<Order> => {
@@ -300,14 +283,10 @@ export class OrdersController {
     );
   }
 
-  @Post(':orderId/pickup/confirm')
-  @HttpCode(200)
-  async confirm(
-    @Param('orderId') value: string,
-  ): Promise<Order & { message: string }> {
+  async confirm(value: string): Promise<PickupConfirmation> {
     const id: number = idInput(value, 'orderId');
     return this.database.transaction(
-      async (client: PoolClient): Promise<Order & { message: string }> => {
+      async (client: PoolClient): Promise<PickupConfirmation> => {
         const { rows } = await client.query<OrderRow>(
           'SELECT * FROM orders WHERE id = $1 FOR UPDATE',
           [id],
