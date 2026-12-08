@@ -1,8 +1,12 @@
 import { NestFactory } from '@nestjs/core';
+import type { INestApplication } from '@nestjs/common';
 import { AppModule } from './app.module';
+import { Database } from './database';
 
-async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
-  await app.listen(process.env.PORT ?? 3000);
+async function bootstrap(): Promise<void> {
+  const app: INestApplication = await NestFactory.create(AppModule);
+  app.enableShutdownHooks();
+  await app.get(Database).initialize();
+  await app.listen(Number(process.env.PORT ?? 3000), '0.0.0.0');
 }
-bootstrap();
+void bootstrap();
