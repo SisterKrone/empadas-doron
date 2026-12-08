@@ -35,10 +35,12 @@ npm.cmd --prefix backend run start:dev
 | `GET /products/:productId` | Consultar um produto e seus saldos. |
 | `PATCH /products/:productId` | Alterar o nome ou o preço vigente. |
 | `DELETE /products/:productId` | Desativar um produto. Responde `204` e preserva seu histórico. |
-| `POST /products/:productId/production-entries` | Lançar uma entrada de produção. |
+| `POST /products/:productId/production-entries` | Lançar uma entrada de produção, inclusive para um produto desativado. |
 | `POST /orders` | Registrar um pedido e reservar estoque. |
 | `GET /orders/:orderId` | Consultar um pedido, os preços praticados e os dados da retirada. |
 | `POST /orders/:orderId/pickup/confirm` | Confirmar a retirada e efetuar a baixa física. |
+
+O saldo `available` é a diferença entre `physical` e `reserved`. Um produto desativado pode ter saldo positivo e receber produção. Novos pedidos exigem um produto ativo, e retiradas já reservadas continuam elegíveis para confirmação.
 
 ### Preparar o pedido
 

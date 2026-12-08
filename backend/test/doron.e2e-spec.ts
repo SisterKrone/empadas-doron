@@ -407,6 +407,28 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     });
   });
 
+  it('registra produção de produto desativado e recusa novos pedidos para ele', async (): Promise<void> => {
+    const id: number = await addProduct('Empada fora do catálogo', 450);
+    await request(server).delete(`/products/${id}`).expect(204);
+    await request(server)
+      .post(`/products/${id}/production-entries`)
+      .send({ quantity: 8 })
+      .expect(201);
+    const order: request.Response = await request(server)
+      .post('/orders')
+      .send({ items: [{ productId: id, preparation: 'fried', quantity: 5 }] })
+      .expect(409);
+    expect(order.body).toMatchObject({
+      message: 'Produto inativo.',
+      productIds: [id],
+    });
+    expect(await readStock(id)).toEqual({
+      physical: 8,
+      reserved: 0,
+      available: 8,
+    });
+  });
+
   it('desativa produtos com ou sem histórico e permite confirmar retiradas já reservadas', async (): Promise<void> => {
     const id: number = await addProduct('Saltenha', 450, 8);
     const unused: number = await addProduct('Banana real', 450);
