@@ -1,4 +1,10 @@
 import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { ZodValidationPipe } from '../zod-validation.pipe';
+import { createOrderSchema, type CreateOrderDto } from './dto/create-order.dto';
+import {
+  orderIdParamSchema,
+  type OrderIdParamDto,
+} from './dto/order-id-param.dto';
 import {
   OrdersService,
   type Order,
@@ -10,18 +16,24 @@ export class OrdersController {
   constructor(private readonly orders: OrdersService) {}
 
   @Post()
-  register(@Body() body: unknown): Promise<Order> {
-    return this.orders.register(body);
+  register(
+    @Body(new ZodValidationPipe(createOrderSchema)) dto: CreateOrderDto,
+  ): Promise<Order> {
+    return this.orders.register(dto);
   }
 
   @Get(':orderId')
-  get(@Param('orderId') id: string): Promise<Order> {
-    return this.orders.get(id);
+  get(
+    @Param(new ZodValidationPipe(orderIdParamSchema)) params: OrderIdParamDto,
+  ): Promise<Order> {
+    return this.orders.get(params.orderId);
   }
 
   @Post(':orderId/pickup/confirm')
   @HttpCode(200)
-  confirm(@Param('orderId') id: string): Promise<PickupConfirmation> {
-    return this.orders.confirm(id);
+  confirm(
+    @Param(new ZodValidationPipe(orderIdParamSchema)) params: OrderIdParamDto,
+  ): Promise<PickupConfirmation> {
+    return this.orders.confirm(params.orderId);
   }
 }

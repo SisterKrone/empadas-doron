@@ -1,16 +1,9 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service';
-import {
-  idInput,
-  integerInput,
-  objectInput,
-  textInput,
-} from '../request-input';
+import type { CreateProductionEntryDto } from './dto/create-production-entry.dto';
+import type { CreateProductDto } from './dto/create-product.dto';
+import type { UpdateProductDto } from './dto/update-product.dto';
 import { currentPriceTableIdSql, PriceTables } from './price-tables';
 import {
   availableStock,
@@ -67,10 +60,7 @@ export class ProductsService {
     private readonly priceTables: PriceTables,
   ) {}
 
-  async create(body: unknown): Promise<Product> {
-    const input: Record<string, unknown> = objectInput(body, 'O produto');
-    const name: string = textInput(input.name, 'name');
-    const price: number = integerInput(input.priceInCents, 'priceInCents', 0);
+  async create({ name, priceInCents }: CreateProductDto): Promise<Product> {
     return this.database.transaction(
       async (client: PoolClient): Promise<Product> => {
         const product: { id: number } = (
@@ -79,7 +69,7 @@ export class ProductsService {
             [name],
           )
         ).rows[0];
-        await this.priceTables.publishPrice(client, product.id, price);
+        await this.priceTables.publishPrice(client, product.id, priceInCents);
         return this.read(client, product.id);
       },
     );
@@ -92,8 +82,7 @@ export class ProductsService {
     return rows.map(presentProduct);
   }
 
-  async get(value: string): Promise<Product> {
-    const id: number = idInput(value, 'productId');
+  async get(id: number): Promise<Product> {
     const { rows } = await this.database.query<ProductRow>(
       `${currentProducts} AND p.id = $1`,
       [id],
@@ -101,38 +90,28 @@ export class ProductsService {
     return presentProduct(rows[0]);
   }
 
-  async update(value: string, body: unknown): Promise<Product> {
-    const id: number = idInput(value, 'productId');
-    const input: Record<string, unknown> = objectInput(body, 'O produto');
-    const name: string | null =
-      input.name === undefined ? null : textInput(input.name, 'name');
-    const price: number | null =
-      input.priceInCents === undefined
-        ? null
-        : integerInput(input.priceInCents, 'priceInCents', 0);
-    if (name === null && price === null) {
-      throw new BadRequestException('Informe name ou priceInCents.');
-    }
-
+  async update(
+    id: number,
+    { name, priceInCents }: UpdateProductDto,
+  ): Promise<Product> {
     return this.database.transaction(
       async (client: PoolClient): Promise<Product> => {
         await lockProduct(client, id);
-        if (name !== null) {
+        if (name !== undefined) {
           await client.query('UPDATE products SET name = $2 WHERE id = $1', [
             id,
             name,
           ]);
         }
-        if (price !== null) {
-          await this.priceTables.publishPrice(client, id, price);
+        if (priceInCents !== undefined) {
+          await this.priceTables.publishPrice(client, id, priceInCents);
         }
         return this.read(client, id);
       },
     );
   }
 
-  async remove(value: string): Promise<void> {
-    const id: number = idInput(value, 'productId');
+  async remove(id: number): Promise<void> {
     const { rowCount } = await this.database.query(
       'UPDATE products SET active = FALSE WHERE id = $1',
       [id],
@@ -142,10 +121,10 @@ export class ProductsService {
     }
   }
 
-  async produce(value: string, body: unknown): Promise<ProductionEntry> {
-    const id: number = idInput(value, 'productId');
-    const input: Record<string, unknown> = objectInput(body, 'A entrada');
-    const quantity: number = integerInput(input.quantity, 'quantity', 1);
+  async produce(
+    id: number,
+    { quantity }: CreateProductionEntryDto,
+  ): Promise<ProductionEntry> {
     return this.database.transaction(
       (client: PoolClient): Promise<ProductionEntry> =>
         registerProduction(client, id, quantity),

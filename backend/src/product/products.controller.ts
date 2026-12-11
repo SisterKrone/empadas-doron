@@ -8,6 +8,23 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
+import { ZodValidationPipe } from '../zod-validation.pipe';
+import {
+  createProductionEntrySchema,
+  type CreateProductionEntryDto,
+} from './dto/create-production-entry.dto';
+import {
+  createProductSchema,
+  type CreateProductDto,
+} from './dto/create-product.dto';
+import {
+  productIdParamSchema,
+  type ProductIdParamDto,
+} from './dto/product-id-param.dto';
+import {
+  updateProductSchema,
+  type UpdateProductDto,
+} from './dto/update-product.dto';
 import { ProductsService, type Product } from './products.service';
 import type { ProductionEntry } from './stock';
 
@@ -16,8 +33,10 @@ export class ProductsController {
   constructor(private readonly products: ProductsService) {}
 
   @Post()
-  create(@Body() body: unknown): Promise<Product> {
-    return this.products.create(body);
+  create(
+    @Body(new ZodValidationPipe(createProductSchema)) dto: CreateProductDto,
+  ): Promise<Product> {
+    return this.products.create(dto);
   }
 
   @Get()
@@ -26,29 +45,38 @@ export class ProductsController {
   }
 
   @Get(':productId')
-  get(@Param('productId') id: string): Promise<Product> {
-    return this.products.get(id);
+  get(
+    @Param(new ZodValidationPipe(productIdParamSchema))
+    params: ProductIdParamDto,
+  ): Promise<Product> {
+    return this.products.get(params.productId);
   }
 
   @Patch(':productId')
   update(
-    @Param('productId') id: string,
-    @Body() body: unknown,
+    @Param(new ZodValidationPipe(productIdParamSchema))
+    params: ProductIdParamDto,
+    @Body(new ZodValidationPipe(updateProductSchema)) dto: UpdateProductDto,
   ): Promise<Product> {
-    return this.products.update(id, body);
+    return this.products.update(params.productId, dto);
   }
 
   @Delete(':productId')
   @HttpCode(204)
-  remove(@Param('productId') id: string): Promise<void> {
-    return this.products.remove(id);
+  remove(
+    @Param(new ZodValidationPipe(productIdParamSchema))
+    params: ProductIdParamDto,
+  ): Promise<void> {
+    return this.products.remove(params.productId);
   }
 
   @Post(':productId/production-entries')
   produce(
-    @Param('productId') id: string,
-    @Body() body: unknown,
+    @Param(new ZodValidationPipe(productIdParamSchema))
+    params: ProductIdParamDto,
+    @Body(new ZodValidationPipe(createProductionEntrySchema))
+    dto: CreateProductionEntryDto,
   ): Promise<ProductionEntry> {
-    return this.products.produce(id, body);
+    return this.products.produce(params.productId, dto);
   }
 }

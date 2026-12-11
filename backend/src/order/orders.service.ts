@@ -8,22 +8,14 @@ import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service';
 import { PriceTables } from '../product/price-tables';
 import { availableStock } from '../product/stock';
-import {
-  idInput,
-  integerInput,
-  objectInput,
-  textInput,
-} from '../request-input';
+import type { CreateOrderDto } from './dto/create-order.dto';
+import type { OrderItemDto } from './dto/order-item.dto';
+import type { Preparation } from './preparation';
 
-type Preparation = 'fried' | 'frozen';
-
-interface OrderedItem {
+interface PricedItem {
   productId: number;
   preparation: Preparation;
   quantity: number;
-}
-
-interface PricedItem extends OrderedItem {
   productName: string;
   unitPriceInCents: number;
   subtotalInCents: number;
@@ -80,51 +72,6 @@ interface Shortage {
   missing: number;
 }
 
-function parseItems(value: unknown): OrderedItem[] {
-  if (!Array.isArray(value) || value.length === 0) {
-    throw new BadRequestException('Informe pelo menos um item.');
-  }
-  return value.map((element: unknown, index: number): OrderedItem => {
-    const field: string = `items[${index}]`;
-    const item: Record<string, unknown> = objectInput(element, field);
-    const preparation: unknown = item.preparation;
-    if (preparation !== 'fried' && preparation !== 'frozen') {
-      throw new BadRequestException(
-        `${field}.preparation deve ser fried ou frozen.`,
-      );
-    }
-    return {
-      productId: integerInput(item.productId, `${field}.productId`, 1),
-      preparation,
-      quantity: integerInput(item.quantity, `${field}.quantity`, 1),
-    };
-  });
-}
-
-function parseSchedule(value: unknown): Date | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
-  const timestamp: string = textInput(value, 'scheduledAt');
-  const format: RegExp =
-    /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
-  const parsed: Date = new Date(timestamp);
-  const day: string = timestamp.slice(0, 10);
-  const calendarDay: Date = new Date(`${day}T00:00:00Z`);
-  if (
-    !format.test(timestamp) ||
-    !Number.isFinite(parsed.getTime()) ||
-    !Number.isFinite(calendarDay.getTime()) ||
-    calendarDay.toISOString().slice(0, 10) !== day ||
-    day.startsWith('0000-')
-  ) {
-    throw new BadRequestException(
-      'scheduledAt deve conter data, hora e fuso em ISO 8601.',
-    );
-  }
-  return parsed;
-}
-
 function orderTotal(items: PricedItem[]): number {
   const total: number = items.reduce(
     (sum: number, item: PricedItem): number => sum + item.subtotalInCents,
@@ -143,14 +90,11 @@ export class OrdersService {
     private readonly priceTables: PriceTables,
   ) {}
 
-  async register(body: unknown): Promise<Order> {
-    const input: Record<string, unknown> = objectInput(body, 'O pedido');
-    const items: OrderedItem[] = parseItems(input.items);
-    const scheduledAt: Date | null = parseSchedule(input.scheduledAt);
-    const customerName: string | null =
-      input.customerName === undefined || input.customerName === null
-        ? null
-        : textInput(input.customerName, 'customerName');
+  async register({
+    items,
+    scheduledAt,
+    customerName,
+  }: CreateOrderDto): Promise<Order> {
     const quantities: Map<number, number> = new Map<number, number>();
     for (const item of items) {
       quantities.set(
@@ -217,7 +161,7 @@ export class OrdersService {
         const { priceTableId, priceByProduct } =
           await this.priceTables.readCurrentProductPrices(client, productIds);
         const pricedItems: PricedItem[] = items.map(
-          (item: OrderedItem): PricedItem => {
+          (item: OrderItemDto): PricedItem => {
             const price = priceByProduct.get(item.productId);
             if (!price) {
               throw new Error(
@@ -225,7 +169,9 @@ export class OrdersService {
               );
             }
             return {
-              ...item,
+              productId: item.productId,
+              preparation: item.preparation,
+              quantity: item.quantity,
               productName: price.name,
               unitPriceInCents: price.price_in_cents,
               subtotalInCents: item.quantity * price.price_in_cents,
@@ -267,8 +213,7 @@ export class OrdersService {
     );
   }
 
-  async get(value: string): Promise<Order> {
-    const id: number = idInput(value, 'orderId');
+  async get(id: number): Promise<Order> {
     return this.database.transaction(
       async (client: PoolClient): Promise<Order> => {
         const { rows } = await client.query<OrderRow>(
@@ -283,8 +228,7 @@ export class OrdersService {
     );
   }
 
-  async confirm(value: string): Promise<PickupConfirmation> {
-    const id: number = idInput(value, 'orderId');
+  async confirm(id: number): Promise<PickupConfirmation> {
     return this.database.transaction(
       async (client: PoolClient): Promise<PickupConfirmation> => {
         const { rows } = await client.query<OrderRow>(

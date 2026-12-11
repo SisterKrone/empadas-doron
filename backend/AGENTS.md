@@ -3,9 +3,9 @@
 Ao criar ou ampliar um módulo, agrupe a funcionalidade em `src/<nome>/` e decida a divisão pela responsabilidade de cada parte.
 
 - Use `*.module.ts` para ligar as dependências do NestJS e exportar os serviços que o restante da aplicação pode usar.
-- Quando houver rotas HTTP, use `*.controller.ts` para declarar as rotas, receber parâmetros e corpo e encaminhá-los ao serviço. Deixe a validação, as regras de negócio e a orquestração no `*.service.ts`.
+- Quando houver rotas HTTP, use `*.controller.ts` para declará-las e encaminhar os dados ao serviço. Valide o formato da entrada no pipe e mantenha as regras de negócio e a orquestração no serviço. Use os DTOs Zod de `src/product/dto/` como exemplo quando criar ou migrar contratos HTTP.
 - Separe uma responsabilidade em outro arquivo quando ela tiver uma regra própria que outras operações reutilizam ou que possa evoluir separadamente. Mantenha tipos e funções auxiliares perto do único fluxo que os usa, especialmente quando a ordem das etapas ou a transação for importante para entender o comportamento.
-- Use tipagem explícita em TypeScript para parâmetros, retornos, dados de entrada e resultados de consultas. Valide o corpo recebido como `unknown` antes de usá-lo como dado do domínio.
+- Use tipagem explícita em TypeScript para parâmetros, retornos, dados de entrada e resultados de consultas. Em rotas com DTO, restrinja `unknown` ao parse da entrada e passe os tipos inferidos dos schemas ao serviço.
 
 ## Exemplo da refatoração `bce9630`
 
