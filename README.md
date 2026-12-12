@@ -37,6 +37,7 @@ npm.cmd --prefix backend run start:dev
 | `DELETE /products/:productId` | Desativar um produto. Responde `204` e preserva seu histórico. |
 | `POST /products/:productId/production-entries` | Lançar uma entrada de produção, inclusive para um produto desativado. |
 | `POST /orders` | Registrar um pedido e reservar estoque. |
+| `GET /orders/pickups/pending` | Listar as retiradas pendentes na ordem da fila. |
 | `GET /orders/:orderId` | Consultar um pedido, os preços praticados e os dados da retirada. |
 | `POST /orders/:orderId/pickup/confirm` | Confirmar a retirada e efetuar a baixa física. |
 
@@ -73,6 +74,12 @@ No Postman, use `http://localhost:3000` como URL base e `Body → raw → JSON` 
 3. Consulte novamente o produto. O resultado esperado é `{"physical":3,"reserved":0,"available":3}`. Ao repetir a confirmação, a resposta traz `Retirada já confirmada` e mantém o horário da primeira confirmação e o mesmo saldo.
 
 Para demonstrar o histórico de preço, envie `PATCH /products/:productId` com `{"priceInCents":500}` e consulte `GET /orders/:orderId`. O pedido já registrado continua totalizando R$ 22,50.
+
+### Consultar a fila de retiradas
+
+Envie `GET /orders/pickups/pending`. A resposta `200` é uma lista com `orderId`, `customerName`, `createdAt`, `scheduledAt` e os itens do pedido. Cada item inclui o produto, o nome registrado no pedido, o preparo e a quantidade.
+
+Os pedidos com previsão aparecem do horário mais antigo ao mais recente. Pedidos sem previsão ficam no fim. Empates seguem a data de criação e depois o ID. Use `orderId` para abrir `GET /orders/:orderId` ou confirmar em `POST /orders/:orderId/pickup/confirm`. Ao confirmar, o pedido sai da fila. Uma fila vazia retorna `[]`.
 
 ## Testes automatizados
 

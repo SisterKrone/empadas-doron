@@ -12,13 +12,24 @@ import type { CreateOrderDto } from './dto/create-order.dto';
 import type { OrderItemDto } from './dto/order-item.dto';
 import type { Preparation } from './preparation';
 
-interface PricedItem {
+interface OrderItemSnapshot {
   productId: number;
   preparation: Preparation;
   quantity: number;
   productName: string;
+}
+
+interface PricedItem extends OrderItemSnapshot {
   unitPriceInCents: number;
   subtotalInCents: number;
+}
+
+export interface PendingPickup {
+  orderId: number;
+  customerName: string | null;
+  createdAt: Date;
+  scheduledAt: Date | null;
+  items: OrderItemSnapshot[];
 }
 
 export interface Order {
@@ -211,6 +222,28 @@ export class OrdersService {
         return this.present(order, pricedItems, totalInCents);
       },
     );
+  }
+
+  async listPendingPickups(): Promise<PendingPickup[]> {
+    const { rows } = await this.database.query<PendingPickup>(`
+      SELECT o.id AS "orderId", o.customer_name AS "customerName",
+        o.created_at AS "createdAt", o.scheduled_at AS "scheduledAt",
+        COALESCE(
+          jsonb_agg(jsonb_build_object(
+            'productId', i.product_id,
+            'productName', i.product_name,
+            'preparation', i.preparation,
+            'quantity', i.quantity
+          ) ORDER BY i.line_number) FILTER (WHERE i.order_id IS NOT NULL),
+          '[]'::jsonb
+        ) AS items
+      FROM orders o
+      LEFT JOIN order_items i ON i.order_id = o.id
+      WHERE o.confirmed_at IS NULL
+      GROUP BY o.id
+      ORDER BY o.scheduled_at ASC NULLS LAST, o.created_at ASC, o.id ASC
+    `);
+    return rows;
   }
 
   async get(id: number): Promise<Order> {

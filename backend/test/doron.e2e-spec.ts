@@ -23,6 +23,14 @@ interface OrderInput {
   }[];
 }
 
+interface PendingPickupResponse {
+  orderId: number;
+  customerName: string | null;
+  createdAt: string;
+  scheduledAt: string | null;
+  items: (OrderInput['items'][number] & { productName: string })[];
+}
+
 const testDatabaseUrl: string | undefined = process.env.TEST_DATABASE_URL;
 const describeDatabase: typeof describe = testDatabaseUrl
   ? describe
@@ -96,6 +104,8 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       Date.parse((entry.body as { occurredAt: string }).occurredAt),
     ).not.toBeNaN();
 
+    const queueBeforeOrder: PendingPickupResponse[] =
+      await readPendingPickups();
     const order: request.Response = await request(server)
       .post('/orders')
       .send({ items: [{ productId: id, preparation: 'fried', quantity: 5 }] })
@@ -105,6 +115,22 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       totalInCents: 2250,
       pickup: { status: 'pending', scheduledAt: null, confirmedAt: null },
     });
+    const queue: PendingPickupResponse[] = await readPendingPickups();
+    expect(queue).toContainEqual(
+      expect.objectContaining({
+        orderId,
+        customerName: null,
+        scheduledAt: null,
+        items: [
+          {
+            productId: id,
+            productName: 'Coxinha de frango',
+            preparation: 'fried',
+            quantity: 5,
+          },
+        ],
+      }),
+    );
     await request(server)
       .get(`/products/${id}`)
       .expect(200)
@@ -126,6 +152,9 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
         };
         expect(Date.parse(pickup.confirmedAt)).not.toBeNaN();
       });
+    const queueAfterPickup: PendingPickupResponse[] =
+      await readPendingPickups();
+    expect(queueAfterPickup).toEqual(queueBeforeOrder);
     await request(server)
       .get(`/products/${id}`)
       .expect(200)
@@ -161,6 +190,81 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       .expect(200);
     return (response.body as ProductResponse).stock;
   }
+
+  async function readPendingPickups(): Promise<PendingPickupResponse[]> {
+    const response: request.Response = await request(server)
+      .get('/orders/pickups/pending')
+      .expect(200);
+    return response.body as PendingPickupResponse[];
+  }
+
+  it('ordena a fila por previsão e mantém os itens na ordem do pedido', async (): Promise<void> => {
+    const productId: number = await addProduct('Empada da fila', 450, 20);
+    const items: OrderInput['items'] = [
+      { productId, preparation: 'frozen', quantity: 2 },
+      { productId, preparation: 'fried', quantity: 1 },
+    ];
+    const early: string = '2026-12-11T12:00:00.000Z';
+    const late: string = '2026-12-11T14:00:00.000Z';
+    async function registerPickup(
+      customerName: string,
+      scheduledAt: string | null,
+    ): Promise<number> {
+      const response: request.Response = await request(server)
+        .post('/orders')
+        .send({ customerName, scheduledAt, items })
+        .expect(201);
+      return (response.body as OrderResponse).id;
+    }
+    const lateId: number = await registerPickup('Mais tarde', late);
+    const unscheduledId: number = await registerPickup('Sem previsão', null);
+    const firstEarlyId: number = await registerPickup(
+      'Primeiro no horário',
+      early,
+    );
+    const secondEarlyId: number = await registerPickup(
+      'Segundo no horário',
+      early,
+    );
+    const orderIds: number[] = [
+      lateId,
+      unscheduledId,
+      firstEarlyId,
+      secondEarlyId,
+    ];
+    await request(server)
+      .patch(`/products/${productId}`)
+      .send({ name: 'Novo nome' })
+      .expect(200);
+
+    const queue: PendingPickupResponse[] = await readPendingPickups();
+    const listed: PendingPickupResponse[] = queue.filter(
+      ({ orderId }: PendingPickupResponse): boolean =>
+        orderIds.includes(orderId),
+    );
+    expect(
+      listed.map(({ orderId }: PendingPickupResponse): number => orderId),
+    ).toEqual([firstEarlyId, secondEarlyId, lateId, unscheduledId]);
+    expect(listed[0]).toMatchObject({
+      customerName: 'Primeiro no horário',
+      scheduledAt: early,
+      items: [
+        {
+          productId,
+          productName: 'Empada da fila',
+          preparation: 'frozen',
+          quantity: 2,
+        },
+        {
+          productId,
+          productName: 'Empada da fila',
+          preparation: 'fried',
+          quantity: 1,
+        },
+      ],
+    });
+    expect(Date.parse(listed[0].createdAt)).not.toBeNaN();
+  });
 
   it('aplica reajustes simultâneos em produtos diferentes na tabela vigente', async (): Promise<void> => {
     const empada: number = await addProduct('Empada de promoção', 450, 2);

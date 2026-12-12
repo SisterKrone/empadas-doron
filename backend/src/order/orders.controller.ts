@@ -8,6 +8,7 @@ import {
 import {
   OrdersService,
   type Order,
+  type PendingPickup,
   type PickupConfirmation,
 } from './orders.service';
 
@@ -20,6 +21,11 @@ export class OrdersController {
     @Body(new ZodValidationPipe(createOrderSchema)) dto: CreateOrderDto,
   ): Promise<Order> {
     return this.orders.register(dto);
+  }
+
+  @Get('pickups/pending')
+  listPendingPickups(): Promise<PendingPickup[]> {
+    return this.orders.listPendingPickups();
   }
 
   @Get(':orderId')
