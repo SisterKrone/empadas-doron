@@ -1,13 +1,18 @@
 import type { INestApplication } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import type { ProductSize } from '../src/product/product-size';
 
 interface ProductResponse {
   id: number;
+  name: string;
+  size: ProductSize;
+  priceInCents: number;
+  active: boolean;
   stock: { physical: number; reserved: number; available: number };
 }
 
@@ -28,7 +33,10 @@ interface PendingPickupResponse {
   customerName: string | null;
   createdAt: string;
   scheduledAt: string | null;
-  items: (OrderInput['items'][number] & { productName: string })[];
+  items: (OrderInput['items'][number] & {
+    productName: string;
+    size: ProductSize;
+  })[];
 }
 
 const testDatabaseUrl: string | undefined = process.env.TEST_DATABASE_URL;
@@ -71,7 +79,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   it('cadastra um produto com estoque zero e permite consultar seu saldo', async (): Promise<void> => {
     const response: request.Response = await request(server)
       .post('/products')
-      .send({ name: 'Empada de frango', priceInCents: 450 })
+      .send({ name: 'Empada de frango', size: 'snack', priceInCents: 450 })
       .expect(201);
     const product: ProductResponse = response.body as ProductResponse;
     await request(server)
@@ -80,6 +88,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       .expect(({ body }: request.Response): void => {
         expect(body).toMatchObject({
           name: 'Empada de frango',
+          size: 'snack',
           priceInCents: 450,
           stock: { physical: 0, reserved: 0, available: 0 },
         });
@@ -89,7 +98,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   it('registra produção e reserva no pedido, baixando o físico só na retirada', async (): Promise<void> => {
     const response: request.Response = await request(server)
       .post('/products')
-      .send({ name: 'Coxinha de frango', priceInCents: 450 })
+      .send({ name: 'Coxinha de frango', size: 'snack', priceInCents: 450 })
       .expect(201);
     const { id }: ProductResponse = response.body as ProductResponse;
     const entry: request.Response = await request(server)
@@ -125,6 +134,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
           {
             productId: id,
             productName: 'Coxinha de frango',
+            size: 'snack',
             preparation: 'fried',
             quantity: 5,
           },
@@ -169,10 +179,11 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     name: string,
     priceInCents: number,
     quantity: number = 0,
+    size: ProductSize = 'snack',
   ): Promise<number> {
     const response: request.Response = await request(server)
       .post('/products')
-      .send({ name, priceInCents })
+      .send({ name, size, priceInCents })
       .expect(201);
     const { id }: ProductResponse = response.body as ProductResponse;
     if (quantity > 0) {
@@ -252,12 +263,14 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
         {
           productId,
           productName: 'Empada da fila',
+          size: 'snack',
           preparation: 'frozen',
           quantity: 2,
         },
         {
           productId,
           productName: 'Empada da fila',
+          size: 'snack',
           preparation: 'fried',
           quantity: 1,
         },
@@ -306,6 +319,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
         {
           productId: coxinha,
           productName: 'Coxinha Sertaneja',
+          size: 'snack',
           requested: 3,
           available: 2,
           missing: 1,
@@ -564,8 +578,355 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       .get(`/orders/${orderId}`)
       .expect(200);
     expect(historical.body).toMatchObject({
-      items: [{ productId: id, productName: 'Saltenha' }],
+      items: [{ productId: id, productName: 'Saltenha', size: 'snack' }],
       pickup: { status: 'confirmed' },
+    });
+  });
+
+  it('cadastra Festa e Lanche juntos com preços e estoques independentes', async (): Promise<void> => {
+    const name: string = 'Coxinha de carne em dois tamanhos';
+    const response: request.Response = await request(server)
+      .post('/products/batch')
+      .send({
+        name,
+        variants: [
+          { size: 'party', priceInCents: 150 },
+          { size: 'snack', priceInCents: 600 },
+        ],
+      })
+      .expect(201);
+    const variants: ProductResponse[] = response.body as ProductResponse[];
+    const party: ProductResponse = variants.find(
+      (product: ProductResponse): boolean => product.size === 'party',
+    )!;
+    const snack: ProductResponse = variants.find(
+      (product: ProductResponse): boolean => product.size === 'snack',
+    )!;
+    expect(variants).toHaveLength(2);
+    expect(party.id).not.toBe(snack.id);
+    expect(party).toMatchObject({ name, size: 'party', priceInCents: 150 });
+    expect(snack).toMatchObject({ name, size: 'snack', priceInCents: 600 });
+    const zeroStock: ProductResponse['stock'] = {
+      physical: 0,
+      available: 0,
+      reserved: 0,
+    };
+    expect(party.stock).toEqual(zeroStock);
+    expect(snack.stock).toEqual(zeroStock);
+    await request(server)
+      .post(`/products/${party.id}/production-entries`)
+      .send({ quantity: 8 })
+      .expect(201);
+    await request(server)
+      .post(`/products/${snack.id}/production-entries`)
+      .send({ quantity: 2 })
+      .expect(201);
+
+    const otherSize: request.Response = await request(server)
+      .post('/orders')
+      .send({
+        items: [
+          { productId: party.id, preparation: 'fried', quantity: 1 },
+          { productId: snack.id, preparation: 'fried', quantity: 3 },
+        ],
+      })
+      .expect(409);
+    expect(otherSize.body).toMatchObject({
+      shortages: [
+        {
+          productId: snack.id,
+          productName: name,
+          size: 'snack',
+          requested: 3,
+          available: 2,
+          missing: 1,
+        },
+      ],
+    });
+    const sameSize: request.Response = await request(server)
+      .post('/orders')
+      .send({
+        items: [
+          { productId: party.id, preparation: 'fried', quantity: 5 },
+          { productId: party.id, preparation: 'frozen', quantity: 4 },
+        ],
+      })
+      .expect(409);
+    expect(sameSize.body).toMatchObject({
+      shortages: [
+        {
+          productId: party.id,
+          productName: name,
+          size: 'party',
+          requested: 9,
+          available: 8,
+          missing: 1,
+        },
+      ],
+    });
+    expect(await readStock(party.id)).toEqual({
+      physical: 8,
+      reserved: 0,
+      available: 8,
+    });
+    expect(await readStock(snack.id)).toEqual({
+      physical: 2,
+      reserved: 0,
+      available: 2,
+    });
+
+    const order: request.Response = await request(server)
+      .post('/orders')
+      .send({
+        items: [
+          { productId: party.id, preparation: 'fried', quantity: 2 },
+          { productId: snack.id, preparation: 'frozen', quantity: 1 },
+          { productId: party.id, preparation: 'frozen', quantity: 3 },
+        ],
+      })
+      .expect(201);
+    const { id }: OrderResponse = order.body as OrderResponse;
+    const items: PendingPickupResponse['items'] = [
+      {
+        productId: party.id,
+        productName: name,
+        size: 'party',
+        preparation: 'fried',
+        quantity: 2,
+      },
+      {
+        productId: snack.id,
+        productName: name,
+        size: 'snack',
+        preparation: 'frozen',
+        quantity: 1,
+      },
+      {
+        productId: party.id,
+        productName: name,
+        size: 'party',
+        preparation: 'frozen',
+        quantity: 3,
+      },
+    ];
+    const storedItems: object[] = [
+      { ...items[0], unitPriceInCents: 150, subtotalInCents: 300 },
+      { ...items[1], unitPriceInCents: 600, subtotalInCents: 600 },
+      { ...items[2], unitPriceInCents: 150, subtotalInCents: 450 },
+    ];
+    expect(order.body).toMatchObject({
+      items: storedItems,
+      totalInCents: 1350,
+    });
+    expect(await readStock(party.id)).toEqual({
+      physical: 8,
+      reserved: 5,
+      available: 3,
+    });
+    expect(await readStock(snack.id)).toEqual({
+      physical: 2,
+      reserved: 1,
+      available: 1,
+    });
+
+    await request(server)
+      .patch(`/products/${party.id}`)
+      .send({ name: 'Coxinha Festa especial', priceInCents: 180 })
+      .expect(200);
+    expect(await readPendingPickups()).toContainEqual(
+      expect.objectContaining({ orderId: id, items }),
+    );
+    const pickup: request.Response = await request(server)
+      .post(`/orders/${id}/pickup/confirm`)
+      .expect(200);
+    expect(pickup.body).toMatchObject({
+      items: storedItems,
+      totalInCents: 1350,
+    });
+    expect(await readStock(party.id)).toEqual({
+      physical: 3,
+      reserved: 0,
+      available: 3,
+    });
+    expect(await readStock(snack.id)).toEqual({
+      physical: 1,
+      reserved: 0,
+      available: 1,
+    });
+    const historical: request.Response = await request(server)
+      .get(`/orders/${id}`)
+      .expect(200);
+    expect(historical.body).toMatchObject({
+      items: storedItems,
+      totalInCents: 1350,
+    });
+  });
+
+  it('recusa o cadastro conjunto por duplicidade de nome e tamanho mesmo se desativado', async (): Promise<void> => {
+    const name: string = 'Risole de milho';
+    const existingId: number = await addProduct(name, 550);
+    await request(server).delete(`/products/${existingId}`).expect(204);
+    const conflict: request.Response = await request(server)
+      .post('/products/batch')
+      .send({
+        name: ' RISOLE DE MILHO ',
+        variants: [
+          { size: 'party', priceInCents: 150 },
+          { size: 'snack', priceInCents: 600 },
+        ],
+      })
+      .expect(409);
+    expect((conflict.body as { message: string }).message).toMatch(/Lanche/i);
+    const catalog: request.Response = await request(server)
+      .get('/products?includeInactive=true')
+      .expect(200);
+    const matches: ProductResponse[] = (
+      catalog.body as ProductResponse[]
+    ).filter(
+      (product: ProductResponse): boolean =>
+        product.name.toLowerCase() === name.toLowerCase(),
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatchObject({
+      id: existingId,
+      size: 'snack',
+      active: false,
+      priceInCents: 550,
+    });
+    await request(server)
+      .post('/products')
+      .send({ name, size: 'party', priceInCents: 150 })
+      .expect(201);
+  });
+
+  it('impede que cadastros concorrentes criem combinações de nome e tamanho duplicadas', async (): Promise<void> => {
+    const name: string = 'Croquete de peixe';
+    const variants: { size: ProductSize; priceInCents: number }[] = [
+      { size: 'party', priceInCents: 200 },
+      { size: 'snack', priceInCents: 700 },
+    ];
+    const responses: request.Response[] = await Promise.all([
+      request(server).post('/products/batch').send({ name, variants }),
+      request(server)
+        .post('/products/batch')
+        .send({ name: name.toUpperCase(), variants: [...variants].reverse() }),
+    ]);
+    expect(
+      responses
+        .map((response: request.Response): number => response.status)
+        .sort(),
+    ).toEqual([201, 409]);
+    const catalog: request.Response = await request(server)
+      .get('/products')
+      .expect(200);
+    const matches: ProductResponse[] = (
+      catalog.body as ProductResponse[]
+    ).filter(
+      (product: ProductResponse): boolean =>
+        product.name.toLowerCase() === name.toLowerCase(),
+    );
+    expect(
+      matches
+        .map((product: ProductResponse): ProductSize => product.size)
+        .sort(),
+    ).toEqual(['party', 'snack']);
+  });
+
+  it('impede renomear para nome e tamanho existentes ou alterar o tamanho após o cadastro', async (): Promise<void> => {
+    const id: number = await addProduct('Esfiha de queijo', 450, 3, 'party');
+    await addProduct('Esfiha de espinafre', 500, 0, 'party');
+    await request(server)
+      .patch(`/products/${id}`)
+      .send({ name: ' ESFIHA DE ESPINAFRE ' })
+      .expect(409);
+    await request(server)
+      .patch(`/products/${id}`)
+      .send({ size: 'snack', priceInCents: 600 })
+      .expect(400);
+    const product: request.Response = await request(server)
+      .get(`/products/${id}`)
+      .expect(200);
+    expect(product.body).toMatchObject({
+      name: 'Esfiha de queijo',
+      size: 'party',
+      priceInCents: 450,
+      stock: { physical: 3, reserved: 0, available: 3 },
+    });
+  });
+
+  it('informa quando um nome excede a capacidade de indexação do catálogo', async (): Promise<void> => {
+    const longName: string = randomBytes(8_192).toString('base64');
+    await request(server)
+      .post('/products')
+      .send({ name: longName, size: 'party', priceInCents: 100 })
+      .expect(400);
+  });
+
+  it('reativa o produto original preservando saldo, pedidos e preço', async (): Promise<void> => {
+    const name: string = 'Quibe de abóbora';
+    const id: number = await addProduct(name, 200, 5, 'party');
+    const snackId: number = await addProduct(name, 600, 2, 'snack');
+    const body: OrderInput = {
+      items: [{ productId: id, preparation: 'fried', quantity: 1 }],
+    };
+    const order: request.Response = await request(server)
+      .post('/orders')
+      .send(body)
+      .expect(201);
+    const { id: orderId }: OrderResponse = order.body as OrderResponse;
+    await request(server).delete(`/products/${id}`).expect(204);
+    const rejected: request.Response = await request(server)
+      .post('/orders')
+      .send(body)
+      .expect(409);
+    expect(rejected.body).toMatchObject({
+      message: 'Produto inativo.',
+      productIds: [id],
+      products: [{ productId: id, productName: name, size: 'party' }],
+    });
+    const stockBefore: ProductResponse['stock'] = {
+      physical: 5,
+      reserved: 1,
+      available: 4,
+    };
+    for (let repetition: number = 0; repetition < 2; repetition++) {
+      const response: request.Response = await request(server)
+        .patch(`/products/${id}/reactivate`)
+        .expect(200);
+      expect(response.body).toMatchObject({
+        id,
+        name,
+        size: 'party',
+        priceInCents: 200,
+        active: true,
+        stock: stockBefore,
+      });
+    }
+    const historical: request.Response = await request(server)
+      .get(`/orders/${orderId}`)
+      .expect(200);
+    expect(historical.body).toMatchObject({
+      items: [
+        {
+          productId: id,
+          productName: name,
+          size: 'party',
+          unitPriceInCents: 200,
+          quantity: 1,
+        },
+      ],
+      totalInCents: 200,
+    });
+    await request(server).post('/orders').send(body).expect(201);
+    expect(await readStock(id)).toEqual({
+      physical: 5,
+      reserved: 2,
+      available: 3,
+    });
+    expect(await readStock(snackId)).toEqual({
+      physical: 2,
+      reserved: 0,
+      available: 2,
     });
   });
 });

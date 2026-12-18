@@ -15,13 +15,23 @@ interface CurrentProductPrices {
   priceByProduct: Map<number, ProductPriceRow>;
 }
 
+export interface ProductPriceChange {
+  productId: number;
+  priceInCents: number;
+}
+
 @Injectable()
 export class PriceTables {
-  async publishPrice(
+  async publishPrices(
     client: PoolClient,
-    productId: number,
-    price: number,
+    changes: ProductPriceChange[],
   ): Promise<void> {
+    const productIds: number[] = changes.map(
+      (change: ProductPriceChange): number => change.productId,
+    );
+    const prices: number[] = changes.map(
+      (change: ProductPriceChange): number => change.priceInCents,
+    );
     await client.query('LOCK TABLE price_tables IN SHARE ROW EXCLUSIVE MODE');
     const previous: { id: number } = (
       await client.query<{ id: number }>(currentPriceTableIdSql)
@@ -33,14 +43,15 @@ export class PriceTables {
     ).rows[0];
     await client.query(
       `INSERT INTO product_prices (price_table_id, product_id, price_in_cents)
-    SELECT $1, product_id, price_in_cents FROM product_prices
-    WHERE price_table_id = $2 AND product_id <> $3`,
-      [revision.id, previous.id, productId],
+      SELECT $1, product_id, price_in_cents FROM product_prices
+      WHERE price_table_id = $2 AND product_id <> ALL($3::integer[])`,
+      [revision.id, previous.id, productIds],
     );
     await client.query(
       `INSERT INTO product_prices (price_table_id, product_id, price_in_cents)
-    VALUES ($1, $2, $3)`,
-      [revision.id, productId, price],
+      SELECT $1, product_id, price_in_cents
+      FROM unnest($2::integer[], $3::integer[]) AS changed(product_id, price_in_cents)`,
+      [revision.id, productIds, prices],
     );
   }
 

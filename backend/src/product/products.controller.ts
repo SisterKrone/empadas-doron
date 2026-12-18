@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
 } from '@nestjs/common';
 import { ZodValidationPipe } from '../zod-validation.pipe';
 import {
@@ -17,6 +18,14 @@ import {
   createProductSchema,
   type CreateProductDto,
 } from './dto/create-product.dto';
+import {
+  createProductsBatchSchema,
+  type CreateProductsBatchDto,
+} from './dto/create-products-batch.dto';
+import {
+  listProductsSchema,
+  type ListProductsDto,
+} from './dto/list-products.dto';
 import {
   productIdParamSchema,
   type ProductIdParamDto,
@@ -39,9 +48,27 @@ export class ProductsController {
     return this.products.create(dto);
   }
 
+  @Post('batch')
+  createBatch(
+    @Body(new ZodValidationPipe(createProductsBatchSchema))
+    dto: CreateProductsBatchDto,
+  ): Promise<Product[]> {
+    return this.products.createBatch(dto);
+  }
+
   @Get()
-  list(): Promise<Product[]> {
-    return this.products.list();
+  list(
+    @Query(new ZodValidationPipe(listProductsSchema)) query: ListProductsDto,
+  ): Promise<Product[]> {
+    return this.products.list(query);
+  }
+
+  @Patch(':productId/reactivate')
+  reactivate(
+    @Param(new ZodValidationPipe(productIdParamSchema))
+    params: ProductIdParamDto,
+  ): Promise<Product> {
+    return this.products.reactivate(params.productId);
   }
 
   @Get(':productId')

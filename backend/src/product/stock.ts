@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { integerInput } from '../request-input';
+import type { ProductSize } from './product-size';
 
 export function availableStock(physical: number, reserved: number): number {
   return physical - reserved;
@@ -13,12 +14,17 @@ export interface ProductionEntry {
   occurredAt: Date;
 }
 
+export interface LockedProduct {
+  physical: number;
+  size: ProductSize;
+}
+
 export async function registerProduction(
   client: PoolClient,
   id: number,
   quantity: number,
 ): Promise<ProductionEntry> {
-  const product: { physical: number } = await lockProduct(client, id);
+  const product: LockedProduct = await lockProduct(client, id);
   integerInput(product.physical + quantity, 'Saldo físico resultante', 0);
   await client.query(
     'UPDATE products SET physical = physical + $2 WHERE id = $1',
@@ -40,10 +46,10 @@ export async function registerProduction(
 export async function lockProduct(
   client: PoolClient,
   id: number,
-): Promise<{ physical: number }> {
+): Promise<LockedProduct> {
   // Product updates keep the ID stable, so price revisions can still reference it.
-  const { rows } = await client.query<{ physical: number }>(
-    'SELECT physical FROM products WHERE id = $1 FOR NO KEY UPDATE',
+  const { rows } = await client.query<LockedProduct>(
+    'SELECT physical, size FROM products WHERE id = $1 FOR NO KEY UPDATE',
     [id],
   );
   if (!rows[0]) {

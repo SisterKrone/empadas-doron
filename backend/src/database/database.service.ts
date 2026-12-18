@@ -7,6 +7,12 @@ import {
 } from 'pg';
 
 import { initialMigration } from './migrations/001-initial';
+import { productSizeMigration } from './migrations/002-product-size';
+
+const migrations: readonly { version: number; sql: string }[] = [
+  { version: 1, sql: initialMigration },
+  { version: 2, sql: productSizeMigration },
+];
 
 @Injectable()
 export class DatabaseService implements OnApplicationShutdown {
@@ -57,14 +63,18 @@ export class DatabaseService implements OnApplicationShutdown {
       await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
         version integer PRIMARY KEY
       )`);
-      const result: QueryResult = await client.query(
-        'SELECT version FROM schema_migrations WHERE version = 1',
-      );
-      if (result.rowCount === 0) {
-        await client.query(initialMigration);
-        await client.query(
-          'INSERT INTO schema_migrations (version) VALUES (1)',
+      for (const { version, sql } of migrations) {
+        const result: QueryResult = await client.query(
+          'SELECT version FROM schema_migrations WHERE version = $1',
+          [version],
         );
+        if (result.rowCount === 0) {
+          await client.query(sql);
+          await client.query(
+            'INSERT INTO schema_migrations (version) VALUES ($1)',
+            [version],
+          );
+        }
       }
     });
   }

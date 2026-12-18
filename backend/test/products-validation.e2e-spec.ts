@@ -10,21 +10,73 @@ import type { ProductionEntry } from '../src/product/stock';
 type BodyCase = [string, Record<string, string | number | boolean | null>];
 
 const invalidCreate: BodyCase[] = [
-  ['nome ausente', { priceInCents: 450 }],
-  ['preço ausente', { name: 'Empada' }],
-  ['nome numérico', { name: 42, priceInCents: 450 }],
-  ['nome nulo', { name: null, priceInCents: 450 }],
-  ['nome em branco', { name: '   ', priceInCents: 450 }],
-  ['nome com caractere nulo', { name: 'Empada\0', priceInCents: 450 }],
-  ['preço textual', { name: 'Empada', priceInCents: '450' }],
-  ['preço nulo', { name: 'Empada', priceInCents: null }],
-  ['preço negativo', { name: 'Empada', priceInCents: -1 }],
-  ['preço fracionário', { name: 'Empada', priceInCents: 1.2 }],
-  ['preço acima do limite', { name: 'Empada', priceInCents: 2_147_483_648 }],
+  ['nome ausente', { size: 'party', priceInCents: 450 }],
+  ['preço ausente', { name: 'Empada', size: 'party' }],
+  ['nome numérico', { name: 42, size: 'party', priceInCents: 450 }],
+  ['nome nulo', { name: null, size: 'party', priceInCents: 450 }],
+  ['nome em branco', { name: '   ', size: 'party', priceInCents: 450 }],
+  [
+    'nome com caractere nulo',
+    { name: 'Empada\0', size: 'party', priceInCents: 450 },
+  ],
+  ['preço textual', { name: 'Empada', size: 'party', priceInCents: '450' }],
+  ['preço nulo', { name: 'Empada', size: 'party', priceInCents: null }],
+  ['preço negativo', { name: 'Empada', size: 'party', priceInCents: -1 }],
+  ['preço fracionário', { name: 'Empada', size: 'party', priceInCents: 1.2 }],
+  [
+    'preço acima do limite',
+    { name: 'Empada', size: 'party', priceInCents: 2_147_483_648 },
+  ],
+  ['tamanho inválido', { name: 'Empada', size: 'large', priceInCents: 450 }],
+  ['tamanho nulo', { name: 'Empada', size: null, priceInCents: 450 }],
+];
+
+type BatchBodyCase = [string, Record<string, unknown>];
+
+const invalidBatch: BatchBodyCase[] = [
+  ['tamanhos ausentes', { name: 'Empada' }],
+  ['lista vazia', { name: 'Empada', variants: [] }],
+  [
+    'mais de dois tamanhos',
+    {
+      name: 'Empada',
+      variants: [
+        { size: 'party', priceInCents: 100 },
+        { size: 'snack', priceInCents: 500 },
+        { size: 'party', priceInCents: 300 },
+      ],
+    },
+  ],
+  [
+    'tamanhos iguais',
+    {
+      name: 'Empada',
+      variants: [
+        { size: 'party', priceInCents: 100 },
+        { size: 'party', priceInCents: 500 },
+      ],
+    },
+  ],
+  [
+    'tamanho inválido em um item',
+    { name: 'Empada', variants: [{ size: 'large', priceInCents: 100 }] },
+  ],
+  [
+    'preço inválido em um item',
+    { name: 'Empada', variants: [{ size: 'snack', priceInCents: -1 }] },
+  ],
+  [
+    'campo extra em um item',
+    {
+      name: 'Empada',
+      variants: [{ size: 'party', priceInCents: 100, stock: 8 }],
+    },
+  ],
 ];
 
 const invalidUpdate: BodyCase[] = [
   ['campo extra', { name: 'Empada', active: false }],
+  ['alteração do tamanho', { name: 'Empada', size: 'party' }],
   ['nome textual vazio', { name: ' ' }],
   ['nome nulo', { name: null }],
   ['preço nulo', { priceInCents: null }],
@@ -46,12 +98,22 @@ describe('Validação HTTP de produtos', () => {
   const product: Product = {
     id: 1,
     name: 'Empada de frango',
+    size: 'party',
     active: true,
     priceInCents: 450,
     stock: { physical: 0, reserved: 0, available: 0 },
   };
   const create = jest
     .fn<Promise<Product>, Parameters<ProductsService['create']>>()
+    .mockResolvedValue(product);
+  const createBatch = jest
+    .fn<Promise<Product[]>, Parameters<ProductsService['createBatch']>>()
+    .mockResolvedValue([product]);
+  const list = jest
+    .fn<Promise<Product[]>, Parameters<ProductsService['list']>>()
+    .mockResolvedValue([product]);
+  const reactivate = jest
+    .fn<Promise<Product>, Parameters<ProductsService['reactivate']>>()
     .mockResolvedValue(product);
   const update = jest
     .fn<Promise<Product>, Parameters<ProductsService['update']>>()
@@ -76,7 +138,15 @@ describe('Validação HTTP de produtos', () => {
       providers: [
         {
           provide: ProductsService,
-          useValue: { create, update, get, produce },
+          useValue: {
+            create,
+            createBatch,
+            list,
+            reactivate,
+            update,
+            get,
+            produce,
+          },
         },
       ],
     }).compile();
@@ -96,7 +166,12 @@ describe('Validação HTTP de produtos', () => {
   it('rejeita um campo de estoque enviado no cadastro antes de chamar o serviço', async (): Promise<void> => {
     await request(server)
       .post('/products')
-      .send({ name: 'Empada de frango', priceInCents: 450, stock: 4 })
+      .send({
+        name: 'Empada de frango',
+        size: 'party',
+        priceInCents: 450,
+        stock: 4,
+      })
       .expect(400)
       .expect(({ body }: request.Response): void => {
         expect(body).toMatchObject({
@@ -109,6 +184,14 @@ describe('Validação HTTP de produtos', () => {
   it('recusa a atualização vazia antes de chamar o serviço', async (): Promise<void> => {
     await request(server).patch('/products/1').send({}).expect(400);
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it('recusa cadastro de produto sem tamanho', async (): Promise<void> => {
+    await request(server)
+      .post('/products')
+      .send({ name: 'Empada', priceInCents: 450 })
+      .expect(400);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('recusa quantidade textual na entrada de produção antes de chamar o serviço', async (): Promise<void> => {
@@ -130,7 +213,7 @@ describe('Validação HTTP de produtos', () => {
   it('informa os erros de todos os campos inválidos no mesmo 400', async (): Promise<void> => {
     const response: request.Response = await request(server)
       .post('/products')
-      .send({ name: null, priceInCents: -1, active: false })
+      .send({ name: null, size: 'party', priceInCents: -1, active: false })
       .expect(400);
     const body: { message: string[] } = response.body as { message: string[] };
     expect(body.message).toEqual(
@@ -147,9 +230,75 @@ describe('Validação HTTP de produtos', () => {
     const name: string = 'Empada '.repeat(80).trim();
     await request(server)
       .post('/products')
-      .send({ name: ` ${name} `, priceInCents: 0 })
+      .send({ name: ` ${name} `, size: 'party', priceInCents: 0 })
       .expect(201);
-    expect(create).toHaveBeenCalledWith({ name, priceInCents: 0 });
+    expect(create).toHaveBeenCalledWith({
+      name,
+      size: 'party',
+      priceInCents: 0,
+    });
+  });
+
+  it.each(invalidBatch)(
+    'recusa cadastro conjunto com %s',
+    async (_scenario: string, payload: BatchBodyCase[1]): Promise<void> => {
+      await request(server).post('/products/batch').send(payload).expect(400);
+      expect(createBatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('encaminha os dois tamanhos com preços independentes ao serviço', async (): Promise<void> => {
+    const variants: { size: 'party' | 'snack'; priceInCents: number }[] = [
+      { size: 'party', priceInCents: 100 },
+      { size: 'snack', priceInCents: 600 },
+    ];
+    await request(server)
+      .post('/products/batch')
+      .send({ name: ' Empada ', variants })
+      .expect(201);
+    expect(createBatch).toHaveBeenCalledWith({ name: 'Empada', variants });
+  });
+
+  it('aceita cadastro de apenas um tamanho pela rota de cadastro conjunto', async (): Promise<void> => {
+    const variants: { size: 'snack'; priceInCents: number }[] = [
+      { size: 'snack', priceInCents: 500 },
+    ];
+    await request(server)
+      .post('/products/batch')
+      .send({ name: 'Empada', variants })
+      .expect(201);
+    expect(createBatch).toHaveBeenCalledWith({ name: 'Empada', variants });
+  });
+
+  it.each([
+    ['/products', false],
+    ['/products?includeInactive=false', false],
+    ['/products?includeInactive=true', true],
+  ])(
+    'lista os produtos de acordo com %s',
+    async (path: string, includeInactive: boolean): Promise<void> => {
+      await request(server).get(path).expect(200);
+      expect(list).toHaveBeenCalledWith({ includeInactive });
+    },
+  );
+
+  it.each([
+    '/products?includeInactive=1',
+    '/products?includeInactive=true&includeInactive=false',
+    '/products?extra=true',
+  ])('rejeita a consulta inválida %s', async (path: string): Promise<void> => {
+    await request(server).get(path).expect(400);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('encaminha o ID validado para reativar o produto original', async (): Promise<void> => {
+    await request(server).patch('/products/001/reactivate').expect(200);
+    expect(reactivate).toHaveBeenCalledWith(1);
+  });
+
+  it('rejeita ID inválido na reativação antes de chamar o serviço', async (): Promise<void> => {
+    await request(server).patch('/products/0/reactivate').expect(400);
+    expect(reactivate).not.toHaveBeenCalled();
   });
 
   it.each(invalidUpdate)(

@@ -1,20 +1,37 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import type { PoolClient } from 'pg';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { DatabaseError, type PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service';
 import type { CreateProductionEntryDto } from './dto/create-production-entry.dto';
-import type { CreateProductDto } from './dto/create-product.dto';
+import type {
+  CreateProductDto,
+  ProductVariantDto,
+} from './dto/create-product.dto';
+import type { CreateProductsBatchDto } from './dto/create-products-batch.dto';
+import type { ListProductsDto } from './dto/list-products.dto';
 import type { UpdateProductDto } from './dto/update-product.dto';
-import { currentPriceTableIdSql, PriceTables } from './price-tables';
+import {
+  currentPriceTableIdSql,
+  PriceTables,
+  type ProductPriceChange,
+} from './price-tables';
+import { productSizeLabel, type ProductSize } from './product-size';
 import {
   availableStock,
   lockProduct,
   registerProduction,
+  type LockedProduct,
   type ProductionEntry,
 } from './stock';
 
 interface ProductRow {
   id: number;
   name: string;
+  size: ProductSize;
   active: boolean;
   physical: number;
   reserved: number;
@@ -24,13 +41,14 @@ interface ProductRow {
 export interface Product {
   id: number;
   name: string;
+  size: ProductSize;
   active: boolean;
   priceInCents: number;
   stock: { physical: number; reserved: number; available: number };
 }
 
 const currentProducts: string = `
-  SELECT p.id, p.name, p.active, p.physical, p.reserved, prices.price_in_cents
+  SELECT p.id, p.name, p.size, p.active, p.physical, p.reserved, prices.price_in_cents
   FROM products p
   JOIN product_prices prices ON prices.product_id = p.id
   WHERE prices.price_table_id = (${currentPriceTableIdSql})
@@ -43,6 +61,7 @@ function presentProduct(row: ProductRow | undefined): Product {
   return {
     id: row.id,
     name: row.name,
+    size: row.size,
     active: row.active,
     priceInCents: row.price_in_cents,
     stock: {
@@ -53,6 +72,28 @@ function presentProduct(row: ProductRow | undefined): Product {
   };
 }
 
+function rethrowProductWriteError(
+  error: unknown,
+  name: string,
+  size: ProductSize,
+): never {
+  if (!(error instanceof DatabaseError)) {
+    throw error;
+  }
+  if (
+    error.code === '23505' &&
+    error.constraint === 'products_name_size_unique'
+  ) {
+    throw new ConflictException(
+      `Já existe um produto com o nome ${name} no tamanho ${productSizeLabel(size)}.`,
+    );
+  }
+  if (error.code === '54000') {
+    throw new BadRequestException('O nome do produto é longo demais.');
+  }
+  throw error;
+}
+
 @Injectable()
 export class ProductsService {
   constructor(
@@ -60,24 +101,65 @@ export class ProductsService {
     private readonly priceTables: PriceTables,
   ) {}
 
-  async create({ name, priceInCents }: CreateProductDto): Promise<Product> {
+  async create({
+    name,
+    size,
+    priceInCents,
+  }: CreateProductDto): Promise<Product> {
+    const [product]: Product[] = await this.createBatch({
+      name,
+      variants: [{ size, priceInCents }],
+    });
+    return product;
+  }
+
+  async createBatch({
+    name,
+    variants,
+  }: CreateProductsBatchDto): Promise<Product[]> {
     return this.database.transaction(
-      async (client: PoolClient): Promise<Product> => {
-        const product: { id: number } = (
-          await client.query<{ id: number }>(
-            'INSERT INTO products (name) VALUES ($1) RETURNING id',
-            [name],
-          )
-        ).rows[0];
-        await this.priceTables.publishPrice(client, product.id, priceInCents);
-        return this.read(client, product.id);
+      async (client: PoolClient): Promise<Product[]> => {
+        const created: ProductPriceChange[] = [];
+        // A ordem de inserção é a mesma para cadastros concorrentes do mesmo produto.
+        const sortedVariants: ProductVariantDto[] = [...variants].sort(
+          (left: ProductVariantDto, right: ProductVariantDto): number =>
+            left.size.localeCompare(right.size),
+        );
+        for (const variant of sortedVariants) {
+          try {
+            const { rows } = await client.query<{ id: number }>(
+              'INSERT INTO products (name, size) VALUES ($1, $2) RETURNING id',
+              [name, variant.size],
+            );
+            created.push({
+              productId: rows[0].id,
+              priceInCents: variant.priceInCents,
+            });
+          } catch (error: unknown) {
+            rethrowProductWriteError(error, name, variant.size);
+          }
+        }
+
+        await this.priceTables.publishPrices(client, created);
+        const { rows } = await client.query<ProductRow>(
+          `${currentProducts} AND p.id = ANY($1::integer[]) ORDER BY p.id`,
+          [
+            created.map(
+              (variant: ProductPriceChange): number => variant.productId,
+            ),
+          ],
+        );
+        return rows.map(presentProduct);
       },
     );
   }
 
-  async list(): Promise<Product[]> {
+  async list(
+    { includeInactive }: ListProductsDto = { includeInactive: false },
+  ): Promise<Product[]> {
     const { rows } = await this.database.query<ProductRow>(
-      `${currentProducts} AND p.active ORDER BY p.id`,
+      `${currentProducts} AND ($1::boolean OR p.active) ORDER BY p.id`,
+      [includeInactive],
     );
     return rows.map(presentProduct);
   }
@@ -96,15 +178,21 @@ export class ProductsService {
   ): Promise<Product> {
     return this.database.transaction(
       async (client: PoolClient): Promise<Product> => {
-        await lockProduct(client, id);
+        const product: LockedProduct = await lockProduct(client, id);
         if (name !== undefined) {
-          await client.query('UPDATE products SET name = $2 WHERE id = $1', [
-            id,
-            name,
-          ]);
+          try {
+            await client.query('UPDATE products SET name = $2 WHERE id = $1', [
+              id,
+              name,
+            ]);
+          } catch (error: unknown) {
+            rethrowProductWriteError(error, name, product.size);
+          }
         }
         if (priceInCents !== undefined) {
-          await this.priceTables.publishPrice(client, id, priceInCents);
+          await this.priceTables.publishPrices(client, [
+            { productId: id, priceInCents },
+          ]);
         }
         return this.read(client, id);
       },
@@ -119,6 +207,21 @@ export class ProductsService {
     if (rowCount === 0) {
       throw new NotFoundException('Produto não encontrado.');
     }
+  }
+
+  async reactivate(id: number): Promise<Product> {
+    return this.database.transaction(
+      async (client: PoolClient): Promise<Product> => {
+        const { rowCount } = await client.query(
+          'UPDATE products SET active = TRUE WHERE id = $1',
+          [id],
+        );
+        if (rowCount === 0) {
+          throw new NotFoundException('Produto não encontrado.');
+        }
+        return this.read(client, id);
+      },
+    );
   }
 
   async produce(

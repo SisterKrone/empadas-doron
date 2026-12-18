@@ -38,6 +38,7 @@ const invalidOrders: [string, OrderPayload][] = [
     { items: [{ ...item, productId: 0 }] },
   ],
   ['preparo inválido', { items: [{ ...item, preparation: 'roasted' }] }],
+  ['tamanho informado no item', { items: [{ ...item, size: 'party' }] }],
   ['nome do cliente em branco', { items: [item], customerName: ' ' }],
   ['nome com caractere nulo', { items: [item], customerName: 'Ana\0' }],
   ['data impossível', { items: [item], scheduledAt: '2026-02-31T15:00:00Z' }],
@@ -56,6 +57,7 @@ describe('Validação HTTP de pedidos', () => {
       {
         productId: 1,
         productName: 'Empada',
+        size: 'snack',
         preparation: 'fried',
         quantity: 2,
         unitPriceInCents: 450,

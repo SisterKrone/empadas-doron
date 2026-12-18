@@ -7,16 +7,21 @@ import {
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service';
 import { PriceTables } from '../product/price-tables';
+import type { ProductSize } from '../product/product-size';
 import { availableStock } from '../product/stock';
 import type { CreateOrderDto } from './dto/create-order.dto';
 import type { OrderItemDto } from './dto/order-item.dto';
 import type { Preparation } from './preparation';
 
-interface OrderItemSnapshot {
+interface ProductIdentity {
   productId: number;
+  productName: string;
+  size: ProductSize;
+}
+
+interface OrderItemSnapshot extends ProductIdentity {
   preparation: Preparation;
   quantity: number;
-  productName: string;
 }
 
 interface PricedItem extends OrderItemSnapshot {
@@ -62,6 +67,7 @@ interface OrderRow {
 interface OrderItemRow {
   product_id: number;
   product_name: string;
+  product_size: ProductSize;
   preparation: Preparation;
   quantity: number;
   unit_price_in_cents: number;
@@ -70,14 +76,13 @@ interface OrderItemRow {
 interface ProductStock {
   id: number;
   name: string;
+  size: ProductSize;
   active: boolean;
   physical: number;
   reserved: number;
 }
 
-interface Shortage {
-  productId: number;
-  productName: string;
+interface Shortage extends ProductIdentity {
   requested: number;
   available: number;
   missing: number;
@@ -118,16 +123,19 @@ export class OrdersService {
       async (client: PoolClient): Promise<Order> => {
         const productIds: number[] = [...quantities.keys()];
         const { rows: products } = await client.query<ProductStock>(
-          `SELECT id, name, active, physical, reserved
+          `SELECT id, name, size, active, physical, reserved
         FROM products WHERE id = ANY($1::integer[]) ORDER BY id FOR NO KEY UPDATE`,
           [productIds],
         );
 
-        const foundIds: Set<number> = new Set(
-          products.map((product: ProductStock): number => product.id),
+        const productsById: Map<number, ProductStock> = new Map(
+          products.map((product: ProductStock): [number, ProductStock] => [
+            product.id,
+            product,
+          ]),
         );
         const missingIds: number[] = productIds.filter(
-          (id: number): boolean => !foundIds.has(id),
+          (id: number): boolean => !productsById.has(id),
         );
         if (missingIds.length > 0) {
           throw new NotFoundException({
@@ -135,13 +143,20 @@ export class OrdersService {
             productIds: missingIds,
           });
         }
-        const inactiveIds: number[] = products
+        const inactiveProducts: ProductIdentity[] = products
           .filter((product: ProductStock): boolean => !product.active)
-          .map((product: ProductStock): number => product.id);
-        if (inactiveIds.length > 0) {
+          .map(({ id, name, size }: ProductStock): ProductIdentity => ({
+            productId: id,
+            productName: name,
+            size,
+          }));
+        if (inactiveProducts.length > 0) {
           throw new ConflictException({
             message: 'Produto inativo.',
-            productIds: inactiveIds,
+            productIds: inactiveProducts.map(
+              ({ productId }: ProductIdentity): number => productId,
+            ),
+            products: inactiveProducts,
           });
         }
 
@@ -156,6 +171,7 @@ export class OrdersService {
             shortages.push({
               productId: product.id,
               productName: product.name,
+              size: product.size,
               requested,
               available,
               missing: requested - available,
@@ -173,10 +189,13 @@ export class OrdersService {
           await this.priceTables.readCurrentProductPrices(client, productIds);
         const pricedItems: PricedItem[] = items.map(
           (item: OrderItemDto): PricedItem => {
+            const product: ProductStock | undefined = productsById.get(
+              item.productId,
+            );
             const price = priceByProduct.get(item.productId);
-            if (!price) {
+            if (!product || !price) {
               throw new Error(
-                `Price table ${priceTableId} is missing product ${item.productId}.`,
+                `Could not resolve product ${item.productId} in price table ${priceTableId}.`,
               );
             }
             return {
@@ -184,6 +203,7 @@ export class OrdersService {
               preparation: item.preparation,
               quantity: item.quantity,
               productName: price.name,
+              size: product.size,
               unitPriceInCents: price.price_in_cents,
               subtotalInCents: item.quantity * price.price_in_cents,
             };
@@ -200,13 +220,14 @@ export class OrdersService {
         for (const [index, item] of pricedItems.entries()) {
           await client.query(
             `INSERT INTO order_items
-          (order_id, line_number, product_id, product_name, preparation, quantity, unit_price_in_cents)
-          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          (order_id, line_number, product_id, product_name, product_size, preparation, quantity, unit_price_in_cents)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
             [
               order.id,
               index + 1,
               item.productId,
               item.productName,
+              item.size,
               item.preparation,
               item.quantity,
               item.unitPriceInCents,
@@ -232,6 +253,7 @@ export class OrdersService {
           jsonb_agg(jsonb_build_object(
             'productId', i.product_id,
             'productName', i.product_name,
+            'size', i.product_size,
             'preparation', i.preparation,
             'quantity', i.quantity
           ) ORDER BY i.line_number) FILTER (WHERE i.order_id IS NOT NULL),
@@ -317,6 +339,7 @@ export class OrdersService {
     const items: PricedItem[] = rows.map((row: OrderItemRow): PricedItem => ({
       productId: row.product_id,
       productName: row.product_name,
+      size: row.product_size,
       preparation: row.preparation,
       quantity: row.quantity,
       unitPriceInCents: row.unit_price_in_cents,
