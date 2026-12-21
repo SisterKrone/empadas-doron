@@ -36,6 +36,7 @@ import {
   formatMoney,
   formatPreparation,
   formatProductName,
+  formatResponsible,
   MAX_POSTGRES_INTEGER,
   parsePositiveInteger,
 } from '../../shared/format';
@@ -242,6 +243,12 @@ function RegisteredOrder({
           <span className="block text-sm text-slate-500">Cliente</span>
           <span className="font-semibold">
             {order.customerName ?? 'Não informado'}
+          </span>
+        </div>
+        <div>
+          <span className="block text-sm text-slate-500">Registrado por</span>
+          <span className="font-semibold">
+            {formatResponsible(order.registeredBy)}
           </span>
         </div>
         <div>

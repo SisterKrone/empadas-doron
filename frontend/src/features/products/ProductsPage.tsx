@@ -37,7 +37,11 @@ import { useProductCatalog } from './useProductCatalog';
 type Editor = 'new' | Product;
 type CatalogStatus = 'active' | 'inactive' | 'all';
 
-export function ProductsPage(): ReactElement {
+export function ProductsPage({
+  canManage,
+}: {
+  canManage: boolean;
+}): ReactElement {
   const { products, loading, error, refresh } = useProductCatalog(true);
   const [query, setQuery] = useState<string>('');
   const [status, setStatus] = useState<CatalogStatus>('active');
@@ -73,19 +77,21 @@ export function ProductsPage(): ReactElement {
   }
 
   function openEditor(value: Editor): void {
+    if (!canManage) return;
     clearAction();
     setSuccess(null);
     setEditor(value);
   }
 
   function askDeactivation(product: Product): void {
+    if (!canManage) return;
     clearAction();
     setSuccess(null);
     setToDeactivate(product);
   }
 
   async function runOperation(operation: () => Promise<string>): Promise<void> {
-    if (saving) {
+    if (saving || !canManage) {
       return;
     }
 
@@ -155,16 +161,22 @@ export function ProductsPage(): ReactElement {
     <div className="space-y-6">
       <PageHeader
         title="Produtos"
-        description="Gerencie os produtos por tamanho e seus preços vigentes."
+        description={
+          canManage
+            ? 'Gerencie os produtos por tamanho e seus preços vigentes.'
+            : 'Consulte os produtos por tamanho, seus preços vigentes e saldos.'
+        }
         actions={
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={(): void => openEditor('new')}
-            disabled={saving}
-          >
-            <Plus size={19} aria-hidden="true" /> Novo produto
-          </button>
+          canManage && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={(): void => openEditor('new')}
+              disabled={saving}
+            >
+              <Plus size={19} aria-hidden="true" /> Novo produto
+            </button>
+          )
         }
       />
       {success && <Notice kind="success" message={success} />}
@@ -177,7 +189,7 @@ export function ProductsPage(): ReactElement {
       {operationError && editor === null && toDeactivate === null && (
         <Notice kind="error" message={operationError} />
       )}
-      {editor === 'new' && (
+      {canManage && editor === 'new' && (
         <ProductForm
           key="new"
           mode="create"
@@ -187,7 +199,7 @@ export function ProductsPage(): ReactElement {
           onCancel={clearAction}
         />
       )}
-      {editor !== null && editor !== 'new' && (
+      {canManage && editor !== null && editor !== 'new' && (
         <ProductForm
           key={editor.id}
           mode="edit"
@@ -200,7 +212,7 @@ export function ProductsPage(): ReactElement {
           onCancel={clearAction}
         />
       )}
-      {toDeactivate && (
+      {canManage && toDeactivate && (
         <section
           className="panel p-5 space-y-4"
           aria-labelledby="deactivate-title"
@@ -259,7 +271,9 @@ export function ProductsPage(): ReactElement {
             </div>
             <p className="mt-1 text-sm text-stone-500">
               {status === 'inactive'
-                ? 'Reative produtos para disponibilizá-los em novos pedidos.'
+                ? canManage
+                  ? 'Reative produtos para disponibilizá-los em novos pedidos.'
+                  : 'Produtos desativados estão indisponíveis em novos pedidos.'
                 : 'Cada tamanho tem seu próprio preço e saldo.'}
             </p>
           </div>
@@ -333,9 +347,11 @@ export function ProductsPage(): ReactElement {
                   <th scope="col">Preço unitário</th>
                   <th scope="col">Disponível</th>
                   <th scope="col">Status</th>
-                  <th scope="col" className="text-right">
-                    Ações
-                  </th>
+                  {canManage && (
+                    <th scope="col" className="text-right">
+                      Ações
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -366,43 +382,45 @@ export function ProductsPage(): ReactElement {
                         {product.active ? 'Ativo' : 'Desativado'}
                       </span>
                     </td>
-                    <td>
-                      <div className="flex flex-wrap justify-end gap-1">
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          disabled={saving}
-                          aria-label={`Editar ${formatProductName(product.name, product.size)}`}
-                          onClick={(): void => openEditor(product)}
-                        >
-                          <Pencil size={16} aria-hidden="true" /> Editar
-                        </button>
-                        {product.active ? (
-                          <button
-                            type="button"
-                            className="btn btn-ghost text-red-700"
-                            disabled={saving}
-                            aria-label={`Desativar ${formatProductName(product.name, product.size)}`}
-                            onClick={(): void => askDeactivation(product)}
-                          >
-                            <Trash2 size={16} aria-hidden="true" /> Desativar
-                          </button>
-                        ) : (
+                    {canManage && (
+                      <td>
+                        <div className="flex flex-wrap justify-end gap-1">
                           <button
                             type="button"
                             className="btn btn-ghost"
                             disabled={saving}
-                            aria-label={`Reativar ${formatProductName(product.name, product.size)}`}
-                            onClick={(): void => {
-                              void reactivate(product);
-                            }}
+                            aria-label={`Editar ${formatProductName(product.name, product.size)}`}
+                            onClick={(): void => openEditor(product)}
                           >
-                            <CheckCircle2 size={16} aria-hidden="true" />{' '}
-                            Reativar
+                            <Pencil size={16} aria-hidden="true" /> Editar
                           </button>
-                        )}
-                      </div>
-                    </td>
+                          {product.active ? (
+                            <button
+                              type="button"
+                              className="btn btn-ghost text-red-700"
+                              disabled={saving}
+                              aria-label={`Desativar ${formatProductName(product.name, product.size)}`}
+                              onClick={(): void => askDeactivation(product)}
+                            >
+                              <Trash2 size={16} aria-hidden="true" /> Desativar
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              disabled={saving}
+                              aria-label={`Reativar ${formatProductName(product.name, product.size)}`}
+                              onClick={(): void => {
+                                void reactivate(product);
+                              }}
+                            >
+                              <CheckCircle2 size={16} aria-hidden="true" />{' '}
+                              Reativar
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -442,20 +460,30 @@ export function ProductsPage(): ReactElement {
         ) : status === 'inactive' ? (
           <EmptyState
             title="Nenhum produto desativado"
-            description="Os produtos desativados estarão disponíveis aqui para reativação."
+            description={
+              canManage
+                ? 'Os produtos desativados estarão disponíveis aqui para reativação.'
+                : 'Produtos desativados aparecerão nesta lista.'
+            }
           />
         ) : (
           <EmptyState
             title="Catálogo vazio"
-            description="Cadastre um produto para começar a receber pedidos."
+            description={
+              canManage
+                ? 'Cadastre um produto para começar a receber pedidos.'
+                : 'Os produtos cadastrados pela Gerência aparecerão aqui.'
+            }
             action={
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={(): void => openEditor('new')}
-              >
-                Cadastrar primeiro produto
-              </button>
+              canManage && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={(): void => openEditor('new')}
+                >
+                  Cadastrar primeiro produto
+                </button>
+              )
             }
           />
         )}

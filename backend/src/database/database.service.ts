@@ -8,10 +8,12 @@ import {
 
 import { initialMigration } from './migrations/001-initial';
 import { productSizeMigration } from './migrations/002-product-size';
+import { usersMigration } from './migrations/003-users';
 
 const migrations: readonly { version: number; sql: string }[] = [
   { version: 1, sql: initialMigration },
   { version: 2, sql: productSizeMigration },
+  { version: 3, sql: usersMigration },
 ];
 
 @Injectable()

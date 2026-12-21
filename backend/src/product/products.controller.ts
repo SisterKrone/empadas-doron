@@ -11,6 +11,11 @@ import {
 } from '@nestjs/common';
 import { ZodValidationPipe } from '../zod-validation.pipe';
 import {
+  CurrentSession,
+  ManagerOnly,
+  type SessionIdentity,
+} from '../auth/access';
+import {
   createProductionEntrySchema,
   type CreateProductionEntryDto,
 } from './dto/create-production-entry.dto';
@@ -42,18 +47,22 @@ export class ProductsController {
   constructor(private readonly products: ProductsService) {}
 
   @Post()
+  @ManagerOnly()
   create(
     @Body(new ZodValidationPipe(createProductSchema)) dto: CreateProductDto,
+    @CurrentSession() session: SessionIdentity,
   ): Promise<Product> {
-    return this.products.create(dto);
+    return this.products.create(dto, session);
   }
 
   @Post('batch')
+  @ManagerOnly()
   createBatch(
     @Body(new ZodValidationPipe(createProductsBatchSchema))
     dto: CreateProductsBatchDto,
+    @CurrentSession() session: SessionIdentity,
   ): Promise<Product[]> {
-    return this.products.createBatch(dto);
+    return this.products.createBatch(dto, session);
   }
 
   @Get()
@@ -64,11 +73,13 @@ export class ProductsController {
   }
 
   @Patch(':productId/reactivate')
+  @ManagerOnly()
   reactivate(
     @Param(new ZodValidationPipe(productIdParamSchema))
     params: ProductIdParamDto,
+    @CurrentSession() session: SessionIdentity,
   ): Promise<Product> {
-    return this.products.reactivate(params.productId);
+    return this.products.reactivate(params.productId, session);
   }
 
   @Get(':productId')
@@ -80,21 +91,25 @@ export class ProductsController {
   }
 
   @Patch(':productId')
+  @ManagerOnly()
   update(
     @Param(new ZodValidationPipe(productIdParamSchema))
     params: ProductIdParamDto,
     @Body(new ZodValidationPipe(updateProductSchema)) dto: UpdateProductDto,
+    @CurrentSession() session: SessionIdentity,
   ): Promise<Product> {
-    return this.products.update(params.productId, dto);
+    return this.products.update(params.productId, dto, session);
   }
 
   @Delete(':productId')
+  @ManagerOnly()
   @HttpCode(204)
   remove(
     @Param(new ZodValidationPipe(productIdParamSchema))
     params: ProductIdParamDto,
+    @CurrentSession() session: SessionIdentity,
   ): Promise<void> {
-    return this.products.remove(params.productId);
+    return this.products.remove(params.productId, session);
   }
 
   @Post(':productId/production-entries')
@@ -103,7 +118,16 @@ export class ProductsController {
     params: ProductIdParamDto,
     @Body(new ZodValidationPipe(createProductionEntrySchema))
     dto: CreateProductionEntryDto,
+    @CurrentSession() session: SessionIdentity,
   ): Promise<ProductionEntry> {
-    return this.products.produce(params.productId, dto);
+    return this.products.produce(params.productId, dto, session);
+  }
+
+  @Get(':productId/production-entries')
+  listProduction(
+    @Param(new ZodValidationPipe(productIdParamSchema))
+    params: ProductIdParamDto,
+  ): Promise<ProductionEntry[]> {
+    return this.products.listProduction(params.productId);
   }
 }

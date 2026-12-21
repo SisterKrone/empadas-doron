@@ -5,7 +5,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DatabaseError, type PoolClient } from 'pg';
+import type { SessionIdentity } from '../auth/access';
+import { authorizedWrite } from '../auth/authorized-write';
 import { DatabaseService } from '../database/database.service';
+import type { UserIdentity } from '../user/user';
 import type { CreateProductionEntryDto } from './dto/create-production-entry.dto';
 import type {
   CreateProductDto,
@@ -23,6 +26,7 @@ import { productSizeLabel, type ProductSize } from './product-size';
 import {
   availableStock,
   lockProduct,
+  readProductionEntries,
   registerProduction,
   type LockedProduct,
   type ProductionEntry,
@@ -101,23 +105,27 @@ export class ProductsService {
     private readonly priceTables: PriceTables,
   ) {}
 
-  async create({
-    name,
-    size,
-    priceInCents,
-  }: CreateProductDto): Promise<Product> {
-    const [product]: Product[] = await this.createBatch({
-      name,
-      variants: [{ size, priceInCents }],
-    });
+  async create(
+    { name, size, priceInCents }: CreateProductDto,
+    session: SessionIdentity,
+  ): Promise<Product> {
+    const [product]: Product[] = await this.createBatch(
+      {
+        name,
+        variants: [{ size, priceInCents }],
+      },
+      session,
+    );
     return product;
   }
 
-  async createBatch({
-    name,
-    variants,
-  }: CreateProductsBatchDto): Promise<Product[]> {
-    return this.database.transaction(
+  async createBatch(
+    { name, variants }: CreateProductsBatchDto,
+    session: SessionIdentity,
+  ): Promise<Product[]> {
+    return authorizedWrite(
+      this.database,
+      session,
       async (client: PoolClient): Promise<Product[]> => {
         const created: ProductPriceChange[] = [];
         // A ordem de inserção é a mesma para cadastros concorrentes do mesmo produto.
@@ -175,8 +183,11 @@ export class ProductsService {
   async update(
     id: number,
     { name, priceInCents }: UpdateProductDto,
+    session: SessionIdentity,
   ): Promise<Product> {
-    return this.database.transaction(
+    return authorizedWrite(
+      this.database,
+      session,
       async (client: PoolClient): Promise<Product> => {
         const product: LockedProduct = await lockProduct(client, id);
         if (name !== undefined) {
@@ -199,18 +210,26 @@ export class ProductsService {
     );
   }
 
-  async remove(id: number): Promise<void> {
-    const { rowCount } = await this.database.query(
-      'UPDATE products SET active = FALSE WHERE id = $1',
-      [id],
+  async remove(id: number, session: SessionIdentity): Promise<void> {
+    return authorizedWrite(
+      this.database,
+      session,
+      async (client: PoolClient): Promise<void> => {
+        const { rowCount } = await client.query(
+          'UPDATE products SET active = FALSE WHERE id = $1',
+          [id],
+        );
+        if (rowCount === 0) {
+          throw new NotFoundException('Produto não encontrado.');
+        }
+      },
     );
-    if (rowCount === 0) {
-      throw new NotFoundException('Produto não encontrado.');
-    }
   }
 
-  async reactivate(id: number): Promise<Product> {
-    return this.database.transaction(
+  async reactivate(id: number, session: SessionIdentity): Promise<Product> {
+    return authorizedWrite(
+      this.database,
+      session,
       async (client: PoolClient): Promise<Product> => {
         const { rowCount } = await client.query(
           'UPDATE products SET active = TRUE WHERE id = $1',
@@ -227,10 +246,22 @@ export class ProductsService {
   async produce(
     id: number,
     { quantity }: CreateProductionEntryDto,
+    session: SessionIdentity,
   ): Promise<ProductionEntry> {
+    return authorizedWrite(
+      this.database,
+      session,
+      (client: PoolClient, actor: UserIdentity): Promise<ProductionEntry> =>
+        registerProduction(client, id, quantity, actor),
+    );
+  }
+
+  async listProduction(id: number): Promise<ProductionEntry[]> {
     return this.database.transaction(
-      (client: PoolClient): Promise<ProductionEntry> =>
-        registerProduction(client, id, quantity),
+      async (client: PoolClient): Promise<ProductionEntry[]> => {
+        await this.read(client, id);
+        return readProductionEntries(client, id);
+      },
     );
   }
 

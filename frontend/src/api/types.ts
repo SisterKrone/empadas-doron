@@ -4,6 +4,24 @@ export interface Stock {
   available: number;
 }
 
+export type UserRole = 'manager' | 'employee';
+
+export interface UserIdentity {
+  id: number;
+  username: string;
+}
+
+export interface User extends UserIdentity {
+  role: UserRole;
+  active: boolean;
+  mustChangePassword: boolean;
+}
+
+export interface UserWithTemporaryPassword {
+  user: User;
+  temporaryPassword: string;
+}
+
 export type ProductSize = 'party' | 'snack';
 
 export interface Product {
@@ -35,6 +53,7 @@ export interface ProductionEntry {
   productId: number;
   quantity: number;
   occurredAt: string;
+  performedBy: UserIdentity | null;
 }
 
 export type Preparation = 'fried' | 'frozen';
@@ -65,6 +84,7 @@ export interface Order {
   id: number;
   customerName: string | null;
   createdAt: string;
+  registeredBy: UserIdentity | null;
   priceTableId: number;
   items: PricedItem[];
   totalInCents: number;
@@ -72,6 +92,7 @@ export interface Order {
     status: 'pending' | 'confirmed';
     scheduledAt: string | null;
     confirmedAt: string | null;
+    confirmedBy: UserIdentity | null;
   };
 }
 
@@ -79,6 +100,7 @@ export interface PendingPickup {
   orderId: number;
   customerName: string | null;
   createdAt: string;
+  registeredBy: UserIdentity | null;
   scheduledAt: string | null;
   items: OrderItemSnapshot[];
 }

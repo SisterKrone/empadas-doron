@@ -5,10 +5,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { PoolClient } from 'pg';
+import type { SessionIdentity } from '../auth/access';
+import { authorizedWrite } from '../auth/authorized-write';
 import { DatabaseService } from '../database/database.service';
 import { PriceTables } from '../product/price-tables';
 import type { ProductSize } from '../product/product-size';
 import { availableStock } from '../product/stock';
+import { userIdentitySql, type UserIdentity } from '../user/user';
 import type { CreateOrderDto } from './dto/create-order.dto';
 import type { OrderItemDto } from './dto/order-item.dto';
 import type { Preparation } from './preparation';
@@ -33,6 +36,7 @@ export interface PendingPickup {
   orderId: number;
   customerName: string | null;
   createdAt: Date;
+  registeredBy: UserIdentity | null;
   scheduledAt: Date | null;
   items: OrderItemSnapshot[];
 }
@@ -41,6 +45,7 @@ export interface Order {
   id: number;
   customerName: string | null;
   createdAt: Date;
+  registeredBy: UserIdentity | null;
   priceTableId: number;
   items: PricedItem[];
   totalInCents: number;
@@ -48,6 +53,7 @@ export interface Order {
     status: 'pending' | 'confirmed';
     scheduledAt: Date | null;
     confirmedAt: Date | null;
+    confirmedBy: UserIdentity | null;
   };
 }
 
@@ -62,6 +68,8 @@ interface OrderRow {
   price_table_id: number;
   scheduled_at: Date | null;
   confirmed_at: Date | null;
+  registered_by: number | null;
+  confirmed_by: number | null;
 }
 
 interface OrderItemRow {
@@ -106,11 +114,10 @@ export class OrdersService {
     private readonly priceTables: PriceTables,
   ) {}
 
-  async register({
-    items,
-    scheduledAt,
-    customerName,
-  }: CreateOrderDto): Promise<Order> {
+  async register(
+    { items, scheduledAt, customerName }: CreateOrderDto,
+    session: SessionIdentity,
+  ): Promise<Order> {
     const quantities: Map<number, number> = new Map<number, number>();
     for (const item of items) {
       quantities.set(
@@ -119,8 +126,10 @@ export class OrdersService {
       );
     }
 
-    return this.database.transaction(
-      async (client: PoolClient): Promise<Order> => {
+    return authorizedWrite(
+      this.database,
+      session,
+      async (client: PoolClient, actor: UserIdentity): Promise<Order> => {
         const productIds: number[] = [...quantities.keys()];
         const { rows: products } = await client.query<ProductStock>(
           `SELECT id, name, size, active, physical, reserved
@@ -211,9 +220,9 @@ export class OrdersService {
         );
         const totalInCents: number = orderTotal(pricedItems);
         const { rows: orders } = await client.query<OrderRow>(
-          `INSERT INTO orders (price_table_id, customer_name, scheduled_at)
-        VALUES ($1, $2, $3) RETURNING *`,
-          [priceTableId, customerName, scheduledAt],
+          `INSERT INTO orders (price_table_id, customer_name, scheduled_at, registered_by)
+        VALUES ($1, $2, $3, $4) RETURNING *`,
+          [priceTableId, customerName, scheduledAt, actor.id],
         );
         const order: OrderRow = orders[0];
 
@@ -240,7 +249,7 @@ export class OrdersService {
             [id, quantity],
           );
         }
-        return this.present(order, pricedItems, totalInCents);
+        return this.present(order, pricedItems, totalInCents, actor, null);
       },
     );
   }
@@ -249,6 +258,7 @@ export class OrdersService {
     const { rows } = await this.database.query<PendingPickup>(`
       SELECT o.id AS "orderId", o.customer_name AS "customerName",
         o.created_at AS "createdAt", o.scheduled_at AS "scheduledAt",
+        ${userIdentitySql} AS "registeredBy",
         COALESCE(
           jsonb_agg(jsonb_build_object(
             'productId', i.product_id,
@@ -261,8 +271,9 @@ export class OrdersService {
         ) AS items
       FROM orders o
       LEFT JOIN order_items i ON i.order_id = o.id
+      LEFT JOIN users u ON u.id = o.registered_by
       WHERE o.confirmed_at IS NULL
-      GROUP BY o.id
+      GROUP BY o.id, u.id
       ORDER BY o.scheduled_at ASC NULLS LAST, o.created_at ASC, o.id ASC
     `);
     return rows;
@@ -283,9 +294,17 @@ export class OrdersService {
     );
   }
 
-  async confirm(id: number): Promise<PickupConfirmation> {
-    return this.database.transaction(
-      async (client: PoolClient): Promise<PickupConfirmation> => {
+  async confirm(
+    id: number,
+    session: SessionIdentity,
+  ): Promise<PickupConfirmation> {
+    return authorizedWrite(
+      this.database,
+      session,
+      async (
+        client: PoolClient,
+        actor: UserIdentity,
+      ): Promise<PickupConfirmation> => {
         const { rows } = await client.query<OrderRow>(
           'SELECT * FROM orders WHERE id = $1 FOR UPDATE',
           [id],
@@ -307,9 +326,9 @@ export class OrdersService {
           [id],
         );
         const { rows: confirmed } = await client.query<OrderRow>(
-          `UPDATE orders SET confirmed_at = clock_timestamp()
+          `UPDATE orders SET confirmed_at = clock_timestamp(), confirmed_by = $2
         WHERE id = $1 RETURNING *`,
-          [id],
+          [id, actor.id],
         );
         await client.query(
           `WITH picked AS (
@@ -318,10 +337,10 @@ export class OrdersService {
           UPDATE products p SET physical = p.physical - picked.quantity, reserved = p.reserved - picked.quantity
           FROM picked WHERE p.id = picked.product_id RETURNING p.id, picked.quantity
         )
-        INSERT INTO stock_movements (order_id, product_id, kind, quantity, occurred_at)
-        SELECT $1, updated.id, 'pickup', -updated.quantity, orders.confirmed_at
+        INSERT INTO stock_movements (order_id, product_id, kind, quantity, occurred_at, performed_by)
+        SELECT $1, updated.id, 'pickup', -updated.quantity, orders.confirmed_at, $2
         FROM updated JOIN orders ON orders.id = $1`,
-          [id],
+          [id, actor.id],
         );
         return {
           ...(await this.read(client, confirmed[0])),
@@ -345,25 +364,43 @@ export class OrdersService {
       unitPriceInCents: row.unit_price_in_cents,
       subtotalInCents: row.quantity * row.unit_price_in_cents,
     }));
-    return this.present(order, items, orderTotal(items));
+    const { rows: authors } = await client.query<UserIdentity>(
+      'SELECT id, username FROM users WHERE id IN ($1, $2)',
+      [order.registered_by, order.confirmed_by],
+    );
+    return this.present(
+      order,
+      items,
+      orderTotal(items),
+      authors.find(
+        (author: UserIdentity): boolean => author.id === order.registered_by,
+      ) ?? null,
+      authors.find(
+        (author: UserIdentity): boolean => author.id === order.confirmed_by,
+      ) ?? null,
+    );
   }
 
   private present(
     row: OrderRow,
     items: PricedItem[],
     totalInCents: number,
+    registeredBy: UserIdentity | null,
+    confirmedBy: UserIdentity | null,
   ): Order {
     return {
       id: row.id,
       priceTableId: row.price_table_id,
       customerName: row.customer_name,
       createdAt: row.created_at,
+      registeredBy,
       items,
       totalInCents,
       pickup: {
         status: row.confirmed_at === null ? 'pending' : 'confirmed',
         scheduledAt: row.scheduled_at,
         confirmedAt: row.confirmed_at,
+        confirmedBy,
       },
     };
   }

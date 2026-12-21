@@ -1,4 +1,5 @@
 import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { CurrentSession, type SessionIdentity } from '../auth/access';
 import { ZodValidationPipe } from '../zod-validation.pipe';
 import { createOrderSchema, type CreateOrderDto } from './dto/create-order.dto';
 import {
@@ -19,8 +20,9 @@ export class OrdersController {
   @Post()
   register(
     @Body(new ZodValidationPipe(createOrderSchema)) dto: CreateOrderDto,
+    @CurrentSession() session: SessionIdentity,
   ): Promise<Order> {
-    return this.orders.register(dto);
+    return this.orders.register(dto, session);
   }
 
   @Get('pickups/pending')
@@ -39,7 +41,8 @@ export class OrdersController {
   @HttpCode(200)
   confirm(
     @Param(new ZodValidationPipe(orderIdParamSchema)) params: OrderIdParamDto,
+    @CurrentSession() session: SessionIdentity,
   ): Promise<PickupConfirmation> {
-    return this.orders.confirm(params.orderId);
+    return this.orders.confirm(params.orderId, session);
   }
 }

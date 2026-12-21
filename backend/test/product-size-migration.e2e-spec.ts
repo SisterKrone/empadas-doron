@@ -7,6 +7,7 @@ import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { DatabaseService } from '../src/database/database.service';
 import { initialMigration } from '../src/database/migrations/001-initial';
+import { bootstrapManager } from './auth-fixture';
 
 const connectionString: string | undefined = process.env.TEST_DATABASE_URL;
 const describeDatabase: typeof describe = connectionString
@@ -60,9 +61,9 @@ describeDatabase('Migração do catálogo para tamanhos', () => {
         .compile();
       app = fixture.createNestApplication<INestApplication<App>>();
       await app.init();
-      const server: App = app.getHttpServer();
+      const client: request.Agent = await bootstrapManager(app);
 
-      await request(server)
+      await client
         .get('/products/1')
         .expect(200)
         .expect(({ body }: request.Response): void => {
@@ -73,7 +74,7 @@ describeDatabase('Migração do catálogo para tamanhos', () => {
             stock: { physical: 8, reserved: 5, available: 3 },
           });
         });
-      await request(server)
+      await client
         .get('/orders/1')
         .expect(200)
         .expect(({ body }: request.Response): void => {
@@ -88,10 +89,25 @@ describeDatabase('Migração do catálogo para tamanhos', () => {
               },
             ],
             pickup: { status: 'pending' },
+            registeredBy: null,
           });
         });
-      await request(server).post('/orders/1/pickup/confirm').expect(200);
-      await request(server)
+      await client
+        .get('/products/1/production-entries')
+        .expect(200)
+        .expect(({ body }: request.Response): void => {
+          expect(body).toMatchObject([{ quantity: 8, performedBy: null }]);
+        });
+      await client
+        .post('/orders/1/pickup/confirm')
+        .expect(200)
+        .expect(({ body }: request.Response): void => {
+          expect(body).toMatchObject({
+            registeredBy: null,
+            pickup: { confirmedBy: { username: 'gerencia-teste' } },
+          });
+        });
+      await client
         .get('/products/1')
         .expect(200)
         .expect(({ body }: request.Response): void => {
@@ -102,7 +118,7 @@ describeDatabase('Migração do catálogo para tamanhos', () => {
       const { rows } = await pool.query<{ version: number }>(
         'SELECT version FROM schema_migrations ORDER BY version',
       );
-      expect(rows).toEqual([{ version: 1 }, { version: 2 }]);
+      expect(rows).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
     } finally {
       try {
         if (app) await app.close();

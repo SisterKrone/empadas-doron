@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
+import { fixtureSession, fixtureUser, injectTestUser } from './auth-fixture';
 import { productIdParamSchema } from '../src/product/dto/product-id-param.dto';
 import { ProductsController } from '../src/product/products.controller';
 import { ProductsService, type Product } from '../src/product/products.service';
@@ -128,6 +129,7 @@ describe('Validação HTTP de produtos', () => {
       productId: 1,
       quantity: 8,
       occurredAt: new Date('2026-12-10T12:00:00Z'),
+      performedBy: { id: fixtureUser.id, username: fixtureUser.username },
     });
   let app: INestApplication<App>;
   let server: App;
@@ -151,6 +153,7 @@ describe('Validação HTTP de produtos', () => {
       ],
     }).compile();
     app = module.createNestApplication<INestApplication<App>>();
+    app.use(injectTestUser);
     await app.init();
     server = app.getHttpServer();
   });
@@ -232,11 +235,14 @@ describe('Validação HTTP de produtos', () => {
       .post('/products')
       .send({ name: ` ${name} `, size: 'party', priceInCents: 0 })
       .expect(201);
-    expect(create).toHaveBeenCalledWith({
-      name,
-      size: 'party',
-      priceInCents: 0,
-    });
+    expect(create).toHaveBeenCalledWith(
+      {
+        name,
+        size: 'party',
+        priceInCents: 0,
+      },
+      fixtureSession,
+    );
   });
 
   it.each(invalidBatch)(
@@ -256,7 +262,10 @@ describe('Validação HTTP de produtos', () => {
       .post('/products/batch')
       .send({ name: ' Empada ', variants })
       .expect(201);
-    expect(createBatch).toHaveBeenCalledWith({ name: 'Empada', variants });
+    expect(createBatch).toHaveBeenCalledWith(
+      { name: 'Empada', variants },
+      fixtureSession,
+    );
   });
 
   it('aceita cadastro de apenas um tamanho pela rota de cadastro conjunto', async (): Promise<void> => {
@@ -267,7 +276,10 @@ describe('Validação HTTP de produtos', () => {
       .post('/products/batch')
       .send({ name: 'Empada', variants })
       .expect(201);
-    expect(createBatch).toHaveBeenCalledWith({ name: 'Empada', variants });
+    expect(createBatch).toHaveBeenCalledWith(
+      { name: 'Empada', variants },
+      fixtureSession,
+    );
   });
 
   it.each([
@@ -293,7 +305,7 @@ describe('Validação HTTP de produtos', () => {
 
   it('encaminha o ID validado para reativar o produto original', async (): Promise<void> => {
     await request(server).patch('/products/001/reactivate').expect(200);
-    expect(reactivate).toHaveBeenCalledWith(1);
+    expect(reactivate).toHaveBeenCalledWith(1, fixtureSession);
   });
 
   it('rejeita ID inválido na reativação antes de chamar o serviço', async (): Promise<void> => {
@@ -314,7 +326,7 @@ describe('Validação HTTP de produtos', () => {
       .patch('/products/001')
       .send({ priceInCents: 0 })
       .expect(200);
-    expect(update).toHaveBeenCalledWith(1, { priceInCents: 0 });
+    expect(update).toHaveBeenCalledWith(1, { priceInCents: 0 }, fixtureSession);
   });
 
   it.each(invalidProduction)(
@@ -333,7 +345,7 @@ describe('Validação HTTP de produtos', () => {
       .post('/products/1/production-entries')
       .send({ quantity: 8 })
       .expect(201);
-    expect(produce).toHaveBeenCalledWith(1, { quantity: 8 });
+    expect(produce).toHaveBeenCalledWith(1, { quantity: 8 }, fixtureSession);
   });
 
   it.each(['0', '-1', '1.5', 'abc', '2147483648', '%20'])(

@@ -30,6 +30,7 @@ import {
   formatDateTime,
   formatPreparation,
   formatProductName,
+  formatResponsible,
 } from '../../shared/format';
 import { PickupDetailsDialog } from './PickupDetailsDialog';
 
@@ -86,7 +87,7 @@ export function PickupsPage({ navigate }: PickupsPageProps): ReactElement {
       ? formatDateTime(confirmation.pickup.confirmedAt)
       : 'Não informado';
     setSuccess(
-      `${confirmation.message} · Pedido #${confirmation.id} · Previsão de retirada: ${scheduledAt} · Horário efetivo: ${confirmedAt}`,
+      `${confirmation.message} · Pedido #${confirmation.id} · Previsão de retirada: ${scheduledAt} · Horário efetivo: ${confirmedAt} · Confirmado por: ${formatResponsible(confirmation.pickup.confirmedBy)}`,
     );
     refreshQueue();
   }
@@ -287,6 +288,9 @@ export function PickupsPage({ navigate }: PickupsPageProps): ReactElement {
                       <p className="font-semibold">#{pickup.orderId}</p>
                       <p className="mt-1 text-xs text-slate-500 whitespace-nowrap">
                         {formatDateTime(pickup.createdAt)}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Por: {formatResponsible(pickup.registeredBy)}
                       </p>
                     </td>
                     <td className="font-medium">

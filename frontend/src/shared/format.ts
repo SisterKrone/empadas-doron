@@ -1,4 +1,4 @@
-import type { Preparation, ProductSize } from '../api/types';
+import type { Preparation, ProductSize, UserIdentity } from '../api/types';
 
 export const MAX_POSTGRES_INTEGER: number = 2_147_483_647;
 
@@ -37,6 +37,10 @@ export function formatSize(size: ProductSize): string {
 
 export function formatProductName(name: string, size: ProductSize): string {
   return `${name} — ${formatSize(size)}`;
+}
+
+export function formatResponsible(user: UserIdentity | null): string {
+  return user?.username ?? 'Registro anterior sem autor';
 }
 
 export function parsePositiveInteger(text: string): number | null {

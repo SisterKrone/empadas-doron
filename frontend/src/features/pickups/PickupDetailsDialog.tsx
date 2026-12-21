@@ -15,6 +15,7 @@ import {
   formatMoney,
   formatPreparation,
   formatProductName,
+  formatResponsible,
 } from '../../shared/format';
 
 interface PickupDetailsDialogProps {
@@ -166,13 +167,27 @@ export function PickupDetailsDialog({
                   {formatDateTime(order.createdAt)}
                 </dd>
               </div>
+              <div>
+                <dt className="text-slate-600">Registrado por</dt>
+                <dd className="mt-1 font-medium">
+                  {formatResponsible(order.registeredBy)}
+                </dd>
+              </div>
               {order.pickup.confirmedAt && (
-                <div className="sm:col-span-2">
-                  <dt className="text-slate-600">Retirada confirmada em</dt>
-                  <dd className="mt-1 font-medium">
-                    {formatDateTime(order.pickup.confirmedAt)}
-                  </dd>
-                </div>
+                <>
+                  <div>
+                    <dt className="text-slate-600">Retirada confirmada em</dt>
+                    <dd className="mt-1 font-medium">
+                      {formatDateTime(order.pickup.confirmedAt)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-600">Confirmado por</dt>
+                    <dd className="mt-1 font-medium">
+                      {formatResponsible(order.pickup.confirmedBy)}
+                    </dd>
+                  </div>
+                </>
               )}
             </dl>
 
@@ -226,7 +241,8 @@ export function PickupDetailsDialog({
 
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-5 py-4 sm:px-6">
         <p role="status" className="sr-only">
-          {confirming && 'Confirmando a entrega. Aguarde a conclusão da operação.'}
+          {confirming &&
+            'Confirmando a entrega. Aguarde a conclusão da operação.'}
         </p>
         {order?.pickup.status === 'pending' && awaitingConfirmation ? (
           <>

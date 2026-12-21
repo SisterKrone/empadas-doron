@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
+import { fixtureSession, fixtureUser, injectTestUser } from './auth-fixture';
 import { OrdersController } from '../src/order/orders.controller';
 import {
   OrdersService,
@@ -52,6 +53,7 @@ describe('Validação HTTP de pedidos', () => {
     id: 1,
     customerName: null,
     createdAt: new Date('2026-12-10T12:00:00Z'),
+    registeredBy: { id: fixtureUser.id, username: fixtureUser.username },
     priceTableId: 1,
     items: [
       {
@@ -65,7 +67,12 @@ describe('Validação HTTP de pedidos', () => {
       },
     ],
     totalInCents: 900,
-    pickup: { status: 'pending', scheduledAt: null, confirmedAt: null },
+    pickup: {
+      status: 'pending',
+      scheduledAt: null,
+      confirmedAt: null,
+      confirmedBy: null,
+    },
   };
   const register = jest
     .fn<Promise<Order>, Parameters<OrdersService['register']>>()
@@ -81,6 +88,7 @@ describe('Validação HTTP de pedidos', () => {
         ...order.pickup,
         status: 'confirmed',
         confirmedAt: new Date('2026-12-10T13:00:00Z'),
+        confirmedBy: { id: fixtureUser.id, username: fixtureUser.username },
       },
       message: 'Retirada confirmada',
     });
@@ -95,6 +103,7 @@ describe('Validação HTTP de pedidos', () => {
       ],
     }).compile();
     app = module.createNestApplication<INestApplication<App>>();
+    app.use(injectTestUser);
     await app.init();
     server = app.getHttpServer();
   });
@@ -167,11 +176,14 @@ describe('Validação HTTP de pedidos', () => {
         scheduledAt: ' 2026-12-10T15:20-03:00 ',
       })
       .expect(201);
-    expect(register).toHaveBeenCalledWith({
-      items: [item, frozen],
-      customerName: 'Ana',
-      scheduledAt: new Date('2026-12-10T18:20:00Z'),
-    });
+    expect(register).toHaveBeenCalledWith(
+      {
+        items: [item, frozen],
+        customerName: 'Ana',
+        scheduledAt: new Date('2026-12-10T18:20:00Z'),
+      },
+      fixtureSession,
+    );
   });
 
   it.each([{}, { customerName: null, scheduledAt: null }])(
@@ -184,11 +196,14 @@ describe('Validação HTTP de pedidos', () => {
         .post('/orders')
         .send({ items: [item], ...fields })
         .expect(201);
-      expect(register).toHaveBeenCalledWith({
-        items: [item],
-        customerName: null,
-        scheduledAt: null,
-      });
+      expect(register).toHaveBeenCalledWith(
+        {
+          items: [item],
+          customerName: null,
+          scheduledAt: null,
+        },
+        fixtureSession,
+      );
     },
   );
 
@@ -196,7 +211,7 @@ describe('Validação HTTP de pedidos', () => {
     await request(server).get('/orders/001').expect(200);
     await request(server).post('/orders/2147483647/pickup/confirm').expect(200);
     expect(get).toHaveBeenCalledWith(1);
-    expect(confirm).toHaveBeenCalledWith(2_147_483_647);
+    expect(confirm).toHaveBeenCalledWith(2_147_483_647, fixtureSession);
   });
 
   it.each(['abc', '-1', '1.5', '2147483648'])(

@@ -9,10 +9,14 @@ import type {
   ProductionEntry,
   Shortage,
   UpdateProductInput,
+  User,
+  UserRole,
+  UserWithTemporaryPassword,
 } from './types';
 
 interface ErrorResponse {
   message?: string | string[];
+  code?: string;
   shortages?: Shortage[];
   products?: OrderProductIdentity[];
 }
@@ -23,6 +27,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly shortages: Shortage[] = [],
     readonly products: OrderProductIdentity[] = [],
+    readonly code?: string,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -40,9 +45,55 @@ const baseUrl: string = (import.meta.env.VITE_API_BASE_URL || '/api').replace(
 
 type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 type MutationListener = () => void;
+export type SessionProblem = 'expired' | 'password-change-required';
+type SessionListener = (problem: SessionProblem) => void;
 
 const mutationListeners: Set<MutationListener> = new Set();
 let pendingMutations: number = 0;
+const sessionListeners: Set<SessionListener> = new Set();
+let sessionGeneration: number = 0;
+let expectedUserId: number | null = null;
+
+export function clearExpectedUser(): void {
+  expectedUserId = null;
+  sessionGeneration += 1;
+}
+
+function sessionChangedError(): ApiError {
+  return new ApiError(
+    'A sessão foi alterada. Entre novamente para continuar.',
+    401,
+    [],
+    [],
+    'SESSION_CHANGED',
+  );
+}
+
+function reportSessionProblem(problem: SessionProblem): void {
+  if (problem === 'expired') clearExpectedUser();
+  else sessionGeneration += 1;
+  sessionListeners.forEach((listener: SessionListener): void => listener(problem));
+}
+
+function bindExpectedUser(user: User, generation: number): User {
+  // A resposta deve pertencer à mesma tentativa de autenticação desta aba.
+  if (generation !== sessionGeneration) throw sessionChangedError();
+  if (expectedUserId !== null && expectedUserId !== user.id) {
+    reportSessionProblem('expired');
+    throw sessionChangedError();
+  }
+  expectedUserId = user.id;
+  return user;
+}
+
+export function subscribeToSessionProblems(
+  listener: SessionListener,
+): () => void {
+  sessionListeners.add(listener);
+  return (): void => {
+    sessionListeners.delete(listener);
+  };
+}
 
 export function hasPendingMutation(): boolean {
   return pendingMutations > 0;
@@ -82,11 +133,25 @@ async function performRequest<T>(
   method: HttpMethod,
   body?: object,
 ): Promise<T> {
+  const generation: number = sessionGeneration;
+  const headers: Headers = new Headers();
+  if (body) headers.set('Content-Type', 'application/json');
+  if (method !== 'GET') headers.set('X-Doron-Request', '1');
+  if (path !== '/auth/login') {
+    if (expectedUserId !== null) {
+      headers.set('X-Doron-User-Id', String(expectedUserId));
+    } else if (path !== '/auth/me') {
+      // Uma tela que perdeu a identidade não deve usar o cookie de outra aba.
+      reportSessionProblem('expired');
+      throw sessionChangedError();
+    }
+  }
   let response: Response;
   try {
     response = await fetch(`${baseUrl}${path}`, {
       method,
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      credentials: 'same-origin',
+      headers,
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -107,11 +172,28 @@ async function performRequest<T>(
       ? details.message.join(' ')
       : details.message ||
         `Falha na comunicação com a API (${response.status}).`;
+    const sessionProblem: SessionProblem | null =
+      response.status === 401
+        ? 'expired'
+        : response.status === 403 && details.code === 'PASSWORD_CHANGE_REQUIRED'
+          ? 'password-change-required'
+          : null;
+    if (
+      sessionProblem &&
+      generation === sessionGeneration &&
+      path !== '/auth/login' &&
+      (details.code === 'SESSION_CHANGED' ||
+        (path !== '/auth/change-password' &&
+          (path !== '/auth/me' || expectedUserId !== null)))
+    ) {
+      reportSessionProblem(sessionProblem);
+    }
     throw new ApiError(
       message,
       response.status,
       Array.isArray(details.shortages) ? details.shortages : [],
       Array.isArray(details.products) ? details.products : [],
+      details.code,
     );
   }
 
@@ -119,6 +201,75 @@ async function performRequest<T>(
     return undefined as T;
   }
   return response.json() as Promise<T>;
+}
+
+export async function login(username: string, password: string): Promise<User> {
+  clearExpectedUser();
+  const generation: number = sessionGeneration;
+  const user: User = await request('/auth/login', 'POST', {
+    username,
+    password,
+  });
+  return bindExpectedUser(user, generation);
+}
+
+export async function getCurrentUser(): Promise<User> {
+  const generation: number = sessionGeneration;
+  const user: User = await request('/auth/me');
+  return bindExpectedUser(user, generation);
+}
+
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<User> {
+  sessionGeneration += 1;
+  const generation: number = sessionGeneration;
+  const user: User = await request('/auth/change-password', 'POST', {
+    currentPassword,
+    newPassword,
+  });
+  const currentUser: User = bindExpectedUser(user, generation);
+  sessionGeneration += 1;
+  return currentUser;
+}
+
+export async function logout(): Promise<void> {
+  sessionGeneration += 1;
+  await request<void>('/auth/logout', 'POST');
+  clearExpectedUser();
+}
+
+export function listUsers(): Promise<User[]> {
+  return request('/users');
+}
+
+export function createUser(
+  username: string,
+  role: UserRole,
+): Promise<UserWithTemporaryPassword> {
+  return request('/users', 'POST', { username, role });
+}
+
+export function updateUserRole(id: number, role: UserRole): Promise<User> {
+  return request(`/users/${id}`, 'PATCH', { role });
+}
+
+export function deactivateUser(id: number): Promise<User> {
+  return request(`/users/${id}/deactivate`, 'PATCH');
+}
+
+export function reactivateUser(id: number): Promise<User> {
+  return request(`/users/${id}/reactivate`, 'PATCH');
+}
+
+export function resetUserPassword(
+  id: number,
+): Promise<UserWithTemporaryPassword> {
+  // Uma redefinição da própria senha revoga a sessão na mesma operação.
+  // Respostas antigas não podem fechar o diálogo que mostra a nova credencial.
+  sessionGeneration += 1;
+  return request(`/users/${id}/reset-password`, 'POST');
 }
 
 export function listProducts(
@@ -157,6 +308,10 @@ export function registerProduction(
   quantity: number,
 ): Promise<ProductionEntry> {
   return request(`/products/${id}/production-entries`, 'POST', { quantity });
+}
+
+export function listProductionEntries(id: number): Promise<ProductionEntry[]> {
+  return request(`/products/${id}/production-entries`);
 }
 
 export function createOrder(input: CreateOrderInput): Promise<Order> {

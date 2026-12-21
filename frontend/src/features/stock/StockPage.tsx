@@ -12,10 +12,12 @@ import { Notice, PageHeader } from '../../components/ui';
 import {
   formatDateTime,
   formatProductName,
+  formatResponsible,
   parsePositiveInteger,
 } from '../../shared/format';
 import { useProductCatalog } from '../products/useProductCatalog';
 import { StockBalances } from './StockBalances';
+import { ProductionHistory } from './ProductionHistory';
 
 export function StockPage(): ReactElement {
   const { products, loading, error, refresh } = useProductCatalog();
@@ -31,6 +33,7 @@ export function StockPage(): ReactElement {
   const [saving, setSaving] = useState<boolean>(false);
   const [productionError, setProductionError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [historyRevision, setHistoryRevision] = useState<number>(0);
   const visibleProducts: Product[] =
     consultedProduct &&
     !products.some(
@@ -79,6 +82,7 @@ export function StockPage(): ReactElement {
 
   function refreshBalances(): void {
     refresh();
+    setHistoryRevision((revision: number): number => revision + 1);
     if (consultedId.current !== null) {
       void fetchProduct(consultedId.current, false);
     }
@@ -107,7 +111,7 @@ export function StockPage(): ReactElement {
         amount,
       );
       setSuccess(
-        `Entrada de ${entry.quantity} un. registrada para ${formatProductName(selected.name, selected.size)} em ${formatDateTime(entry.occurredAt)}.`,
+        `Entrada de ${entry.quantity} un. registrada para ${formatProductName(selected.name, selected.size)} em ${formatDateTime(entry.occurredAt)} por ${formatResponsible(entry.performedBy)}.`,
       );
       setQuantity('');
       refreshBalances();
@@ -147,14 +151,17 @@ export function StockPage(): ReactElement {
         />
       )}
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(18rem,0.49fr)]">
-        <StockBalances
-          products={visibleProducts}
-          activeProducts={products}
-          loading={loading}
-          error={error}
-          refreshDisabled={busy}
-          onRefresh={refreshBalances}
-        />
+        <div className="space-y-6">
+          <StockBalances
+            products={visibleProducts}
+            activeProducts={products}
+            loading={loading}
+            error={error}
+            refreshDisabled={busy}
+            onRefresh={refreshBalances}
+          />
+          <ProductionHistory product={selected} revision={historyRevision} />
+        </div>
         <div className="space-y-5">
           <section className="panel" aria-labelledby="production-title">
             <div className="panel-header">

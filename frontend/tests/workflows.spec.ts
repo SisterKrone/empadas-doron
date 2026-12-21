@@ -11,6 +11,19 @@ import {
 } from '@playwright/test';
 import type { Order, PricedItem, Product } from '../src/api/types';
 import { formatMoney } from '../src/shared/format';
+import {
+  TEST_MANAGER_PASSWORD,
+  TEST_MANAGER_USERNAME,
+  WRITE_HEADERS,
+} from './test-auth';
+
+test.beforeEach(async ({ page }): Promise<void> => {
+  const response: APIResponse = await page.request.post('/api/auth/login', {
+    headers: WRITE_HEADERS,
+    data: { username: TEST_MANAGER_USERNAME, password: TEST_MANAGER_PASSWORD },
+  });
+  expect(response.status()).toBe(200);
+});
 
 async function openPage(page: Page, name: string): Promise<void> {
   await page
@@ -180,11 +193,21 @@ test('cadastro, produção, reserva, falta e retirada afetam os saldos reais', a
   await expect(
     page.getByText(`Pedido #${order.id} registrado com sucesso.`),
   ).toBeVisible();
+  await expect(
+    page.getByRole('region', { name: 'Pedido registrado' }),
+  ).toContainText(TEST_MANAGER_USERNAME);
   await expect(page.getByText(/R\$\s*22,50/)).toBeVisible();
 
   await openPage(page, 'Estoque');
   await verifyStock(page, 'Empada fictícia', 'Festa', ['8', '5', '3']);
   await verifyStock(page, 'Empada fictícia', 'Lanche', ['2', '0', '2']);
+  await page.getByLabel('Produto', { exact: true }).selectOption(productId);
+  await expect(
+    page
+      .getByRole('region', { name: 'Histórico de produção' })
+      .getByRole('row')
+      .filter({ hasText: '8 un.' }),
+  ).toContainText(TEST_MANAGER_USERNAME);
   await captureScreen(page, testInfo, 'estoque.png');
   await openPage(page, 'Produtos');
   await page
@@ -202,6 +225,9 @@ test('cadastro, produção, reserva, falta e retirada afetam os saldos reais', a
   await captureScreen(page, testInfo, 'retiradas.png');
   await page.getByRole('button', { name: `Ver pedido #${order.id}` }).click();
   const dialog: Locator = page.getByRole('dialog');
+  await expect(
+    dialog.getByText(TEST_MANAGER_USERNAME, { exact: true }),
+  ).toBeVisible();
   await expect(dialog.getByText(/R\$\s*22,50/)).toBeVisible();
   await expect(dialog.getByText(/Empada fictícia — Festa/)).toHaveCount(2);
   await dialog.getByRole('button', { name: 'Confirmar retirada' }).click();
@@ -212,6 +238,9 @@ test('cadastro, produção, reserva, falta e retirada afetam os saldos reais', a
   await expect(
     page.getByRole('status').filter({ hasText: 'Retirada confirmada' }),
   ).toContainText(/horário efetivo/i);
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Retirada confirmada' }),
+  ).toContainText(`Confirmado por: ${TEST_MANAGER_USERNAME}`);
   await openPage(page, 'Estoque');
   await verifyStock(page, 'Empada fictícia', 'Festa', ['3', '0', '3']);
   await verifyStock(page, 'Empada fictícia', 'Lanche', ['2', '0', '2']);
@@ -256,6 +285,7 @@ test('cadastro conjunto recusa tudo se um tamanho já existe', async ({
   const existingResponse: APIResponse = await page.request.post(
     '/api/products',
     {
+      headers: WRITE_HEADERS,
       data: { name: 'Pastel de queijo', size: 'snack', priceInCents: 500 },
     },
   );
@@ -291,10 +321,12 @@ test('fila mantém a ordem da API e confirma retirada de produto desativado', as
 }): Promise<void> => {
   const product: Product = await (
     await page.request.post('/api/products', {
+      headers: WRITE_HEADERS,
       data: { name: 'Coxinha para fila', priceInCents: 350, size: 'party' },
     })
   ).json();
   await page.request.post(`/api/products/${product.id}/production-entries`, {
+    headers: WRITE_HEADERS,
     data: { quantity: 3 },
   });
   const orders: Order[] = [];
@@ -305,6 +337,7 @@ test('fila mantém a ordem da API e confirma retirada de produto desativado', as
   ]) {
     const order: Order = await (
       await page.request.post('/api/orders', {
+        headers: WRITE_HEADERS,
         data: {
           scheduledAt,
           items: [{ productId: product.id, preparation: 'fried', quantity: 1 }],
@@ -313,7 +346,9 @@ test('fila mantém a ordem da API e confirma retirada de produto desativado', as
     ).json();
     orders.push(order);
   }
-  await page.request.delete(`/api/products/${product.id}`);
+  await page.request.delete(`/api/products/${product.id}`, {
+    headers: WRITE_HEADERS,
+  });
 
   await page.goto('/');
   const rows: Locator = page.getByRole('row').filter({ hasText: product.name });
@@ -363,6 +398,7 @@ test('preserva o resultado do pedido ao tentar navegar durante o registro', asyn
 }): Promise<void> => {
   const product: Product = await (
     await page.request.post('/api/products', {
+      headers: WRITE_HEADERS,
       data: {
         name: 'Empada para teste de navegação',
         size: 'party',
@@ -371,6 +407,7 @@ test('preserva o resultado do pedido ao tentar navegar durante o registro', asyn
     })
   ).json();
   await page.request.post(`/api/products/${product.id}/production-entries`, {
+    headers: WRITE_HEADERS,
     data: { quantity: 3 },
   });
 
@@ -412,18 +449,24 @@ test('preserva o resultado do pedido ao tentar navegar durante o registro', asyn
       page.getByRole('heading', { name: 'Novo pedido', level: 1 }),
     ).toBeVisible();
 
-    await page.evaluate((): Promise<void> =>
-      new Promise<void>((resolve): void => {
-        window.addEventListener('hashchange', (): void => resolve(), { once: true });
-        history.back();
-      }),
+    await page.evaluate(
+      (): Promise<void> =>
+        new Promise<void>((resolve): void => {
+          window.addEventListener('hashchange', (): void => resolve(), {
+            once: true,
+          });
+          history.back();
+        }),
     );
     await expect(page).toHaveURL(/#novo-pedido$/);
-    await page.evaluate((): Promise<void> =>
-      new Promise<void>((resolve): void => {
-        window.addEventListener('hashchange', (): void => resolve(), { once: true });
-        location.hash = '#produtos';
-      }),
+    await page.evaluate(
+      (): Promise<void> =>
+        new Promise<void>((resolve): void => {
+          window.addEventListener('hashchange', (): void => resolve(), {
+            once: true,
+          });
+          location.hash = '#produtos';
+        }),
     );
     await expect(page).toHaveURL(/#novo-pedido$/);
     await expect(

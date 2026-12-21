@@ -6,6 +6,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import type { ProductSize } from '../src/product/product-size';
+import { bootstrapManager } from './auth-fixture';
 
 interface ProductResponse {
   id: number;
@@ -48,7 +49,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   const schema: string = `doron_test_${randomUUID().replaceAll('-', '')}`;
   const admin: Pool = new Pool({ connectionString: testDatabaseUrl });
   let app: INestApplication<App> | undefined;
-  let server: App;
+  let client: request.Agent;
 
   beforeAll(async (): Promise<void> => {
     await admin.query(`CREATE SCHEMA ${schema}`);
@@ -64,7 +65,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       .compile();
     app = module.createNestApplication<INestApplication<App>>();
     await app.init();
-    server = app.getHttpServer();
+    client = await bootstrapManager(app);
   });
 
   afterAll(async (): Promise<void> => {
@@ -77,12 +78,12 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   });
 
   it('cadastra um produto com estoque zero e permite consultar seu saldo', async (): Promise<void> => {
-    const response: request.Response = await request(server)
+    const response: request.Response = await client
       .post('/products')
       .send({ name: 'Empada de frango', size: 'snack', priceInCents: 450 })
       .expect(201);
     const product: ProductResponse = response.body as ProductResponse;
-    await request(server)
+    await client
       .get(`/products/${product.id}`)
       .expect(200)
       .expect(({ body }: request.Response): void => {
@@ -96,12 +97,12 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   });
 
   it('registra produção e reserva no pedido, baixando o físico só na retirada', async (): Promise<void> => {
-    const response: request.Response = await request(server)
+    const response: request.Response = await client
       .post('/products')
       .send({ name: 'Coxinha de frango', size: 'snack', priceInCents: 450 })
       .expect(201);
     const { id }: ProductResponse = response.body as ProductResponse;
-    const entry: request.Response = await request(server)
+    const entry: request.Response = await client
       .post(`/products/${id}/production-entries`)
       .send({ quantity: 8 })
       .expect(201);
@@ -115,7 +116,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
 
     const queueBeforeOrder: PendingPickupResponse[] =
       await readPendingPickups();
-    const order: request.Response = await request(server)
+    const order: request.Response = await client
       .post('/orders')
       .send({ items: [{ productId: id, preparation: 'fried', quantity: 5 }] })
       .expect(201);
@@ -141,7 +142,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
         ],
       }),
     );
-    await request(server)
+    await client
       .get(`/products/${id}`)
       .expect(200)
       .expect(({ body }: request.Response): void => {
@@ -150,7 +151,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
         });
       });
 
-    await request(server)
+    await client
       .post(`/orders/${orderId}/pickup/confirm`)
       .expect(200)
       .expect(({ body }: request.Response): void => {
@@ -165,7 +166,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     const queueAfterPickup: PendingPickupResponse[] =
       await readPendingPickups();
     expect(queueAfterPickup).toEqual(queueBeforeOrder);
-    await request(server)
+    await client
       .get(`/products/${id}`)
       .expect(200)
       .expect(({ body }: request.Response): void => {
@@ -181,13 +182,13 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     quantity: number = 0,
     size: ProductSize = 'snack',
   ): Promise<number> {
-    const response: request.Response = await request(server)
+    const response: request.Response = await client
       .post('/products')
       .send({ name, size, priceInCents })
       .expect(201);
     const { id }: ProductResponse = response.body as ProductResponse;
     if (quantity > 0) {
-      await request(server)
+      await client
         .post(`/products/${id}/production-entries`)
         .send({ quantity })
         .expect(201);
@@ -196,14 +197,14 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   }
 
   async function readStock(id: number): Promise<ProductResponse['stock']> {
-    const response: request.Response = await request(server)
+    const response: request.Response = await client
       .get(`/products/${id}`)
       .expect(200);
     return (response.body as ProductResponse).stock;
   }
 
   async function readPendingPickups(): Promise<PendingPickupResponse[]> {
-    const response: request.Response = await request(server)
+    const response: request.Response = await client
       .get('/orders/pickups/pending')
       .expect(200);
     return response.body as PendingPickupResponse[];
@@ -221,7 +222,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       customerName: string,
       scheduledAt: string | null,
     ): Promise<number> {
-      const response: request.Response = await request(server)
+      const response: request.Response = await client
         .post('/orders')
         .send({ customerName, scheduledAt, items })
         .expect(201);
@@ -243,7 +244,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       firstEarlyId,
       secondEarlyId,
     ];
-    await request(server)
+    await client
       .patch(`/products/${productId}`)
       .send({ name: 'Novo nome' })
       .expect(200);
@@ -283,13 +284,13 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     const empada: number = await addProduct('Empada de promoção', 450, 2);
     const pastel: number = await addProduct('Pastel de promoção', 500, 2);
     const updated: request.Response[] = await Promise.all([
-      request(server).patch(`/products/${empada}`).send({ priceInCents: 475 }),
-      request(server).patch(`/products/${pastel}`).send({ priceInCents: 575 }),
+      client.patch(`/products/${empada}`).send({ priceInCents: 475 }),
+      client.patch(`/products/${pastel}`).send({ priceInCents: 575 }),
     ]);
     expect(
       updated.map((response: request.Response): number => response.status),
     ).toEqual([200, 200]);
-    const order: request.Response = await request(server)
+    const order: request.Response = await client
       .post('/orders')
       .send({
         items: [
@@ -304,7 +305,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   it('recusa todos os itens quando só um produto tem quantidade insuficiente', async (): Promise<void> => {
     const empada: number = await addProduct('Empada Sertaneja', 450, 8);
     const coxinha: number = await addProduct('Coxinha Sertaneja', 500, 2);
-    const rejected: request.Response = await request(server)
+    const rejected: request.Response = await client
       .post('/orders')
       .send({
         items: [
@@ -340,7 +341,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
 
   it('soma os preparos na conferência e na baixa do mesmo produto', async (): Promise<void> => {
     const id: number = await addProduct('Pastel de frango', 500, 8);
-    const rejected: request.Response = await request(server)
+    const rejected: request.Response = await client
       .post('/orders')
       .send({
         items: [
@@ -358,7 +359,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       available: 8,
     });
 
-    const accepted: request.Response = await request(server)
+    const accepted: request.Response = await client
       .post('/orders')
       .send({
         items: [
@@ -373,9 +374,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       reserved: 7,
       available: 1,
     });
-    await request(server)
-      .post(`/orders/${order.id}/pickup/confirm`)
-      .expect(200);
+    await client.post(`/orders/${order.id}/pickup/confirm`).expect(200);
     expect(await readStock(id)).toEqual({
       physical: 1,
       reserved: 0,
@@ -389,8 +388,8 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       items: [{ productId: id, preparation: 'frozen', quantity: 2 }],
     };
     const responses: request.Response[] = await Promise.all([
-      request(server).post('/orders').send(body),
-      request(server).post('/orders').send(body),
+      client.post('/orders').send(body),
+      client.post('/orders').send(body),
     ]);
     expect(
       responses
@@ -413,7 +412,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
 
   it('preserva previsão e horário efetivo, mesmo com confirmações simultâneas e repetidas', async (): Promise<void> => {
     const id: number = await addProduct('Empada de bacalhau', 450, 8);
-    const order: request.Response = await request(server)
+    const order: request.Response = await client
       .post('/orders')
       .send({
         scheduledAt: '2026-12-08T15:00:00-03:00',
@@ -424,8 +423,8 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     const endpoint: string = `/orders/${orderId}/pickup/confirm`;
     const before: number = Date.now();
     const results: request.Response[] = await Promise.all([
-      request(server).post(endpoint).expect(200),
-      request(server).post(endpoint).expect(200),
+      client.post(endpoint).expect(200),
+      client.post(endpoint).expect(200),
     ]);
     expect(
       results
@@ -447,9 +446,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       confirmedAt: pickup.confirmedAt,
     };
     expect(results[1].body).toMatchObject({ pickup: expectedPickup });
-    const retried: request.Response = await request(server)
-      .post(endpoint)
-      .expect(200);
+    const retried: request.Response = await client.post(endpoint).expect(200);
     expect(retried.body).toMatchObject({
       message: 'Retirada já confirmada',
       pickup: expectedPickup,
@@ -467,20 +464,20 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     const body: OrderInput = {
       items: [{ productId: id, preparation: 'fried', quantity: 5 }],
     };
-    const old: request.Response = await request(server)
+    const old: request.Response = await client
       .post('/orders')
       .send(body)
       .expect(201);
     const { id: orderId }: OrderResponse = old.body as OrderResponse;
-    await request(server)
+    await client
       .patch(`/products/${id}`)
       .send({ priceInCents: 500 })
       .expect(200);
-    const newOrder: request.Response = await request(server)
+    const newOrder: request.Response = await client
       .post('/orders')
       .send(body)
       .expect(201);
-    const historical: request.Response = await request(server)
+    const historical: request.Response = await client
       .get(`/orders/${orderId}`)
       .expect(200);
     expect(newOrder.body).toMatchObject({
@@ -491,7 +488,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       totalInCents: 2250,
       items: [{ unitPriceInCents: 450 }],
     });
-    const unchanged: request.Response = await request(server)
+    const unchanged: request.Response = await client
       .get(`/products/${another}`)
       .expect(200);
     expect(unchanged.body).toMatchObject({ priceInCents: 675 });
@@ -499,19 +496,19 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
 
   it('exige quantidade explícita e preserva o saldo após dados inválidos', async (): Promise<void> => {
     const id: number = await addProduct('Quibe', 450, 8);
-    await request(server)
+    await client
       .post('/orders')
       .send({ items: [{ productId: id, preparation: 'fried' }] })
       .expect(400);
-    await request(server)
+    await client
       .post('/orders')
       .send({ items: [{ productId: id, preparation: 'fried', quantity: 0 }] })
       .expect(400);
-    await request(server)
+    await client
       .post('/orders')
       .send({ items: [{ productId: id, preparation: 'fried', quantity: 1.5 }] })
       .expect(400);
-    await request(server)
+    await client
       .post('/orders')
       .send({
         scheduledAt: '2026-02-31T15:00:00Z',
@@ -527,12 +524,12 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
 
   it('registra produção de produto desativado e recusa novos pedidos para ele', async (): Promise<void> => {
     const id: number = await addProduct('Empada fora do catálogo', 450);
-    await request(server).delete(`/products/${id}`).expect(204);
-    await request(server)
+    await client.delete(`/products/${id}`).expect(204);
+    await client
       .post(`/products/${id}/production-entries`)
       .send({ quantity: 8 })
       .expect(201);
-    const order: request.Response = await request(server)
+    const order: request.Response = await client
       .post('/orders')
       .send({ items: [{ productId: id, preparation: 'fried', quantity: 5 }] })
       .expect(409);
@@ -553,28 +550,26 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     const body: OrderInput = {
       items: [{ productId: id, preparation: 'fried', quantity: 5 }],
     };
-    const order: request.Response = await request(server)
+    const order: request.Response = await client
       .post('/orders')
       .send(body)
       .expect(201);
     const { id: orderId }: OrderResponse = order.body as OrderResponse;
-    await request(server).delete(`/products/${id}`).expect(204);
-    await request(server).delete(`/products/${unused}`).expect(204);
-    const disabled: request.Response = await request(server)
+    await client.delete(`/products/${id}`).expect(204);
+    await client.delete(`/products/${unused}`).expect(204);
+    const disabled: request.Response = await client
       .get(`/products/${unused}`)
       .expect(200);
     expect(disabled.body).toMatchObject({ active: false });
-    const catalog: request.Response = await request(server)
-      .get('/products')
-      .expect(200);
+    const catalog: request.Response = await client.get('/products').expect(200);
     const activeIds: number[] = (catalog.body as ProductResponse[]).map(
       (product: ProductResponse): number => product.id,
     );
     expect(activeIds).not.toContain(id);
     expect(activeIds).not.toContain(unused);
-    await request(server).post('/orders').send(body).expect(409);
-    await request(server).post(`/orders/${orderId}/pickup/confirm`).expect(200);
-    const historical: request.Response = await request(server)
+    await client.post('/orders').send(body).expect(409);
+    await client.post(`/orders/${orderId}/pickup/confirm`).expect(200);
+    const historical: request.Response = await client
       .get(`/orders/${orderId}`)
       .expect(200);
     expect(historical.body).toMatchObject({
@@ -585,7 +580,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
 
   it('cadastra Festa e Lanche juntos com preços e estoques independentes', async (): Promise<void> => {
     const name: string = 'Coxinha de carne em dois tamanhos';
-    const response: request.Response = await request(server)
+    const response: request.Response = await client
       .post('/products/batch')
       .send({
         name,
@@ -613,16 +608,16 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     };
     expect(party.stock).toEqual(zeroStock);
     expect(snack.stock).toEqual(zeroStock);
-    await request(server)
+    await client
       .post(`/products/${party.id}/production-entries`)
       .send({ quantity: 8 })
       .expect(201);
-    await request(server)
+    await client
       .post(`/products/${snack.id}/production-entries`)
       .send({ quantity: 2 })
       .expect(201);
 
-    const otherSize: request.Response = await request(server)
+    const otherSize: request.Response = await client
       .post('/orders')
       .send({
         items: [
@@ -643,7 +638,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
         },
       ],
     });
-    const sameSize: request.Response = await request(server)
+    const sameSize: request.Response = await client
       .post('/orders')
       .send({
         items: [
@@ -675,7 +670,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       available: 2,
     });
 
-    const order: request.Response = await request(server)
+    const order: request.Response = await client
       .post('/orders')
       .send({
         items: [
@@ -729,14 +724,14 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       available: 1,
     });
 
-    await request(server)
+    await client
       .patch(`/products/${party.id}`)
       .send({ name: 'Coxinha Festa especial', priceInCents: 180 })
       .expect(200);
     expect(await readPendingPickups()).toContainEqual(
       expect.objectContaining({ orderId: id, items }),
     );
-    const pickup: request.Response = await request(server)
+    const pickup: request.Response = await client
       .post(`/orders/${id}/pickup/confirm`)
       .expect(200);
     expect(pickup.body).toMatchObject({
@@ -753,7 +748,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       reserved: 0,
       available: 1,
     });
-    const historical: request.Response = await request(server)
+    const historical: request.Response = await client
       .get(`/orders/${id}`)
       .expect(200);
     expect(historical.body).toMatchObject({
@@ -765,8 +760,8 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   it('recusa o cadastro conjunto por duplicidade de nome e tamanho mesmo se desativado', async (): Promise<void> => {
     const name: string = 'Risole de milho';
     const existingId: number = await addProduct(name, 550);
-    await request(server).delete(`/products/${existingId}`).expect(204);
-    const conflict: request.Response = await request(server)
+    await client.delete(`/products/${existingId}`).expect(204);
+    const conflict: request.Response = await client
       .post('/products/batch')
       .send({
         name: ' RISOLE DE MILHO ',
@@ -777,7 +772,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       })
       .expect(409);
     expect((conflict.body as { message: string }).message).toMatch(/Lanche/i);
-    const catalog: request.Response = await request(server)
+    const catalog: request.Response = await client
       .get('/products?includeInactive=true')
       .expect(200);
     const matches: ProductResponse[] = (
@@ -793,7 +788,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       active: false,
       priceInCents: 550,
     });
-    await request(server)
+    await client
       .post('/products')
       .send({ name, size: 'party', priceInCents: 150 })
       .expect(201);
@@ -806,8 +801,8 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       { size: 'snack', priceInCents: 700 },
     ];
     const responses: request.Response[] = await Promise.all([
-      request(server).post('/products/batch').send({ name, variants }),
-      request(server)
+      client.post('/products/batch').send({ name, variants }),
+      client
         .post('/products/batch')
         .send({ name: name.toUpperCase(), variants: [...variants].reverse() }),
     ]);
@@ -816,9 +811,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
         .map((response: request.Response): number => response.status)
         .sort(),
     ).toEqual([201, 409]);
-    const catalog: request.Response = await request(server)
-      .get('/products')
-      .expect(200);
+    const catalog: request.Response = await client.get('/products').expect(200);
     const matches: ProductResponse[] = (
       catalog.body as ProductResponse[]
     ).filter(
@@ -835,15 +828,15 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
   it('impede renomear para nome e tamanho existentes ou alterar o tamanho após o cadastro', async (): Promise<void> => {
     const id: number = await addProduct('Esfiha de queijo', 450, 3, 'party');
     await addProduct('Esfiha de espinafre', 500, 0, 'party');
-    await request(server)
+    await client
       .patch(`/products/${id}`)
       .send({ name: ' ESFIHA DE ESPINAFRE ' })
       .expect(409);
-    await request(server)
+    await client
       .patch(`/products/${id}`)
       .send({ size: 'snack', priceInCents: 600 })
       .expect(400);
-    const product: request.Response = await request(server)
+    const product: request.Response = await client
       .get(`/products/${id}`)
       .expect(200);
     expect(product.body).toMatchObject({
@@ -856,7 +849,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
 
   it('informa quando um nome excede a capacidade de indexação do catálogo', async (): Promise<void> => {
     const longName: string = randomBytes(8_192).toString('base64');
-    await request(server)
+    await client
       .post('/products')
       .send({ name: longName, size: 'party', priceInCents: 100 })
       .expect(400);
@@ -869,13 +862,13 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
     const body: OrderInput = {
       items: [{ productId: id, preparation: 'fried', quantity: 1 }],
     };
-    const order: request.Response = await request(server)
+    const order: request.Response = await client
       .post('/orders')
       .send(body)
       .expect(201);
     const { id: orderId }: OrderResponse = order.body as OrderResponse;
-    await request(server).delete(`/products/${id}`).expect(204);
-    const rejected: request.Response = await request(server)
+    await client.delete(`/products/${id}`).expect(204);
+    const rejected: request.Response = await client
       .post('/orders')
       .send(body)
       .expect(409);
@@ -890,7 +883,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       available: 4,
     };
     for (let repetition: number = 0; repetition < 2; repetition++) {
-      const response: request.Response = await request(server)
+      const response: request.Response = await client
         .patch(`/products/${id}/reactivate`)
         .expect(200);
       expect(response.body).toMatchObject({
@@ -902,7 +895,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
         stock: stockBefore,
       });
     }
-    const historical: request.Response = await request(server)
+    const historical: request.Response = await client
       .get(`/orders/${orderId}`)
       .expect(200);
     expect(historical.body).toMatchObject({
@@ -917,7 +910,7 @@ describeDatabase('Empadas Doron com PostgreSQL', () => {
       ],
       totalInCents: 200,
     });
-    await request(server).post('/orders').send(body).expect(201);
+    await client.post('/orders').send(body).expect(201);
     expect(await readStock(id)).toEqual({
       physical: 5,
       reserved: 2,

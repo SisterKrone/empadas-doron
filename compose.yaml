@@ -23,6 +23,7 @@ services:
       PGDATABASE: empadas_doron
       PGUSER: doron
       PGPASSWORD: "${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no .env da raiz}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
